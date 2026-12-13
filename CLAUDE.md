@@ -1,0 +1,74 @@
+# H-A2A — notes for Claude Code
+
+Start with `README.md` (status, results so far, setup, remaining work). This file adds what an assistant needs to
+work safely in this repo. Code, comments and commit messages in English. The team writes to you in Turkish: answer in
+casual Turkish, give complete runnable results, and fix everything you can see in one pass rather than one error at a
+time. Do not split work by teammate unless asked.
+
+## The project (YZV406E Robotics, ITU, fall 2026)
+
+Proposal: `docs/h_a2a/proposal.pdf`. Base method: A2A (Jia et al., RSS 2026, arXiv 2602.07322); this repo is its
+released code (RoboVerse fork). A2A flows from a latent of the last 8 measured joint positions to the latent of the
+next 8 actions. The gripper is a switch, so this continuity prior copies "no switch" (copycat) or averages "switch now /
+later" into half-closed fingers.
+
+H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event head predicting k ∈ {0..8}
+(0 = no switch in the chunk, k = first switch at chunk step k). Gripper chunk from Eq. 1 (one flip at k).
+
+## Fixed decisions (do not change without asking)
+
+- **Layout:** RoboVerse joint_pos vectors are sorted by joint name: `[finger1, finger2, joint1..joint7]`.
+  Fingers = indices 0–1, arm = 2–8 (`finger_dims: [0, 1]`). The proposal text writes the arm first; the data does not.
+  `action_to_dict` in the eval runner maps actions with the same sorted order.
+- b_t = 1 (closed) iff commanded finger target < 0.02 (open 0.04, closed 0; demos close to ≈0.005). Labels from
+  UNNORMALIZED actions.
+- λ_g = 1, ρ = 4 (switch windows sampled 4x); decision: switch iff 1 − p(0) > ρ/(1+ρ), at argmax_{k≥1} p(k).
+- 30 epochs, 250 optimizer steps of batch 32 per epoch at most (Bowl: 137 per epoch → 4,110 steps); final epoch, no
+  checkpoint selection; all 8 actions of a chunk executed; A2A's 6 integration steps; fp16 for all methods.
+- On 6 GB GPUs: `train_config=laptop_6gb` (8 × 4 accumulation, `max_train_steps: 1000` micro-batches). Same gradient
+  as batch 32 (losses are batch means, the encoder uses GroupNorm).
+- Release-aware success (Pick-Place Bowl): first step where the released criterion holds, the gripper has closed at
+  least once, and both measured fingers ≥ 0.015; rollouts do not stop at the first checker success.
+- Primary test: H-A2A vs A2A, release-aware success, Bowl, seeds 0–4, exact permutation test over the 10 models.
+- A2A-Noise ε=0.02 with independent pairing (no minibatch OT); A2A-Mask ε=0.02 on the arm only; A2A-BCE threshold 0.5.
+- Both methods of a seed on the same GPU type; latency on one machine.
+
+## Environment (Defne's machine; teammates: see README "Setup")
+
+- WSL2 Ubuntu 24.04, RTX 4050 Laptop 6 GB. Repo on Windows: `/mnt/c/Users/defne/Desktop/robotikproje`.
+- venv `~/venvs/h-a2a` (Python 3.10, uv); pins in `requirements-h_a2a.txt` (MuJoCo 3.5.0 ↔ dm-control 1.0.37).
+- ROS Jazzy is sourced in `~/.bashrc` and puts Python 3.12 packages on PYTHONPATH → `unset PYTHONPATH` (the venv's
+  activate does it; all scripts do it). Run with `PYTHONPATH=$(pwd)` from the repo root.
+- `MUJOCO_GL=egl`; the EGLError at interpreter exit and `No module named 'OpenGL_accelerate'` are harmless.
+- `tee logs/x.log` needs `logs/` to exist first: `mkdir -p logs && ...`.
+- Speed: ~1.07 s per optimizer step (8 × 4), ~72 min per Bowl run; one 300-step evaluation episode ~50 s (not yet
+  profiled). Batch 32 at once needs ~11.5 GB and spills to shared memory (5–6× slower).
+- Tests: `python -m pytest tests -q` → 53 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
+- Git: `.gitattributes` forces LF; 94 upstream files under `roboverse_pack/tasks/` are CRLF in the index, leave them.
+  Defne runs git from Git Bash on Windows; from WSL run `git config core.filemode false` first. Push credentials live
+  on the Windows side. Data, checkpoints and logs are git-ignored (`roboverse_demo/`, `data_policy/`, `il_outputs/`,
+  `logs/`, `*.ckpt`).
+- Never edit training code (policy, runner, configs) while a training queue runs: queued runs import the code on disk
+  when they start. Add new files instead.
+
+## State on 2026-12-13
+
+- Pick-Place Bowl zarr: `data_policy/libero_90.kitchen_scene1_put_the_black_bowl_on_the_plateFrankaL0_obs:joint_pos_act:joint_pos_34.zarr`
+  (34 releasing demos of 39 replays; `logs/bowl_release_demos.txt`; demo 3 is the re-grasp).
+- Tier 1 Bowl training done: `il_outputs/tier1/bowl/{a2a,h_a2a}/seed{0..4}/checkpoints/30.ckpt`, logs in
+  `logs/tier1_bowl_*.log`, summary `logs/tier1_bowl_summary.txt`. Per-epoch losses in each run's `logs.json.txt`.
+- H-A2A's held-out-episode loss is lowest at epoch 5 and rises after (train loss keeps falling); A2A's falls
+  steadily. The val set is one episode; check event accuracy / switch-time error per checkpoint before concluding.
+- Next: the evaluation protocol (README "Remaining work" 1), then held-out states, then Tier 1 evaluation.
+
+## Notes from checking the papers (for the report)
+
+- ∆-flow (2610.15794) masks gripper noise without an ablation, uses σ=0.5 in normalized action space (our 0.02 is
+  A2A's / FLASH's scale), and uses COMMANDED action history as source (ours: measured joints, as A2A's code).
+- Keyframe-Focused IL weights changepoint losses (found via a copycat MLP); we resample known switch windows.
+  Oversampling also reweights the arm losses → report arm jerk/SPARC for ρ=1 vs ρ=4.
+- 3D Diffuser Actor's openness head reads the denoised trajectory tokens; our A2A-BCE reads (c, z0, b).
+- A2A Fig. S8: A2A itself is effectively deterministic (single mode), supporting WarmPrior's critique.
+- VITA: without the decoder-through-ODE loss the latent space collapses (0% success); keep A2A's consistency and
+  flow-reconstruction terms on the arm.
+- TOPS (2610.36694) not yet checked: the 76.9% gripper-loading claim rests on it.

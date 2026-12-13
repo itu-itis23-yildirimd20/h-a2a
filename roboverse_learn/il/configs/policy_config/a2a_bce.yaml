@@ -1,0 +1,7 @@
+# A2A-BCE: same arm stream, per-step binary gripper head with BCE + the same oversampling
+defaults:
+  - h_a2a
+  - _self_
+
+gripper_head: bce
+bce_threshold: 0.5

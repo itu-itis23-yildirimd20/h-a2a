@@ -1,0 +1,6 @@
+# RQ3: H-A2A with the 9-d history (gripper in the flow source)
+defaults:
+  - h_a2a
+  - _self_
+
+history_source: full

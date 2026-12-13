@@ -59,6 +59,12 @@ def main():
     )
 
     parser.add_argument("--delta_ee", type=int, choices=[0, 1], default=0)
+    parser.add_argument(
+        "--include_demos",
+        type=str,
+        default=None,
+        help="Optional text file with demo indices to keep (whitespace separated); others are skipped",
+    )
 
     parser.add_argument(
         "--joint_pos_padding",
@@ -93,6 +99,11 @@ def main():
                     continue
 
         demo_indices.sort()
+        if args.include_demos:
+            with open(args.include_demos, encoding="utf-8") as f:
+                keep = {int(x) for x in f.read().split()}
+            demo_indices = [i for i in demo_indices if i in keep]
+            print(f"--include_demos: keeping {len(demo_indices)} demos listed in {args.include_demos}")
         print(f"Found {len(demo_indices)} demos in success folder: {demo_indices[:10]}{'...' if len(demo_indices) > 10 else ''}")
 
         # Use actual number of demos if requested number is not enough

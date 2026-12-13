@@ -12,6 +12,7 @@ training_params:
   # replace BatchNorm with GroupNorm.
   use_ema: True
   freeze_encoder: False
+  mixed_precision: True     # H-A2A proposal: fp16 autocast + GradScaler for all methods
   # training loop control
   # in epochs
   rollout_every: 50

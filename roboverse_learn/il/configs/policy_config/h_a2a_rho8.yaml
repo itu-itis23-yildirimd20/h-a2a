@@ -1,0 +1,6 @@
+# Sensitivity: rho = 8
+defaults:
+  - h_a2a
+  - _self_
+
+oversample_rho: 8

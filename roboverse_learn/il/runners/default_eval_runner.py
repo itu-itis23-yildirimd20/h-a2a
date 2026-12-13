@@ -85,6 +85,8 @@ class DefaultEvalRunner(BaseEvalRunner):
 
     def reset(self):
         self.obs.clear()
+        if hasattr(self.policy, "reset"):
+            self.policy.reset()  # stateful policies (H-A2A keeps the last gripper command)
         super().reset()
 
     def update_obs(self, current_obs):

@@ -22,7 +22,7 @@ def get_truncated_viridis(minval=0.0, maxval=0.7, n=256):
     Returns:
         Truncated colormap (dark purple → teal, no yellow)
     """
-    viridis = plt.cm.get_cmap('viridis')
+    viridis = plt.get_cmap('viridis')  # plt.cm.get_cmap was removed in matplotlib 3.9
     colors = viridis(np.linspace(minval, maxval, n))
     return LinearSegmentedColormap.from_list('truncated_viridis', colors)
 

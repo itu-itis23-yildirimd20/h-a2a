@@ -1,0 +1,6 @@
+# A2A+OS: released A2A + H-A2A's oversampling (rho = 4), nothing else changed
+defaults:
+  - a2a
+  - _self_
+
+oversample_rho: 4

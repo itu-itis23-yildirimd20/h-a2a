@@ -1,0 +1,8 @@
+# Pins that matter for H-A2A on top of `.[mujoco]` and policies/a2a/requirements.txt.
+# Python 3.10. Install with: uv pip install -r requirements-h_a2a.txt
+mujoco==3.5.0          # fixed by the proposal
+dm-control==1.0.37     # the dm_control release built for MuJoCo 3.5.0 (newer ones write class= on <texture>)
+zarr==2.16.1           # as in roboverse_learn/il/il_setup.sh
+blosc==1.11.1
+numcodecs==0.11.0
+pytest

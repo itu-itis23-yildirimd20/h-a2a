@@ -1,247 +1,175 @@
-# A2A: Action-to-Action Flow Matching Policy
+# H-A2A: Event-Timed Gripper Prediction for Action-to-Action Flow Matching
 
-A2A is a flow matching policy that directly transforms history action distributions to future action distributions, conditioned on visual observations. This repository provides the implementation of A2A algorithm built on top of the [RoboVerse](https://github.com/RoboVerseOrg/RoboVerse) platform.
+YZV406E Robotics (ITU, fall 2026) group project. Proposal: [`docs/h_a2a/proposal.pdf`](docs/h_a2a/proposal.pdf)
+("When to Switch? Event-Timed Gripper Prediction for Action-to-Action Flow Matching Policies").
 
-<p align="center">
-  <img src="docs/source/_static/framework.png" width="80%" alt="A2A Framework">
-</p>
+This repository is a fork of the released A2A code ([JIAjindou/A2A_Flow_Matching](https://github.com/JIAjindou/A2A_Flow_Matching),
+Apache-2.0, built on RoboVerse). The original README is kept as [`README_A2A.md`](README_A2A.md).
+Everything we added or changed is listed under [What is in this repo](#what-is-in-this-repo).
 
-<p align="center">
-  <a href="https://arxiv.org/abs/2602.07322">
-    <img src="https://img.shields.io/badge/arXiv-2602.07322-b31b1b.svg" alt="arXiv">
-  </a>
-  <a href="https://lorenzo-0-0.github.io/A2A_Flow_Matching/">
-    <img src="https://img.shields.io/badge/Project-Website-1E90FF.svg" alt="Project Website">
-  </a>
-</p>
+> Working with Claude Code? Read [`CLAUDE.md`](CLAUDE.md) too: it holds the fixed protocol decisions, the environment
+> pitfalls we hit and the conventions to keep.
 
-## Follow-up Work
+## The idea in one paragraph
 
-| Work | Link | Notes |
-|------|------|-------|
-| FLASH | [arXiv](https://arxiv.org/abs/2605.15492) | — |
-| MARS | [arXiv](https://arxiv.org/abs/2605.29766) | Implements A2A on the Galaxea ALOHA robotic arm |
+A2A generates the next 8 actions by flowing from a latent of the last 8 measured joint positions, so the past is the
+starting point of the future. That works for the 7 arm joints, which change a little at every step. The gripper is a
+switch: in 87.8% of Pick-Place Bowl training windows it does not change at all, so "copy the past" is almost always
+right and the rare grasp or release comes late, never, or half-closed. **H-A2A** keeps A2A's flow for the arm only
+(its condition extended with the last gripper command b_{t-1}) and replaces the gripper with an event head that
+predicts k ∈ {0,…,8}: 0 = no switch in the chunk, k = the chunk step of the first switch. The fingers then flip exactly
+once, fully, at k. Switch windows are sampled ρ = 4 times more often in training, and the decision threshold
+ρ/(1+ρ) = 0.8 undoes the prior shift this causes.
 
-## Overview
+## Status (2026-12-13)
 
-A2A (Action-to-Action) uses flow matching to learn a transformation from history states to future actions, enabling efficient and robust imitation learning for robotic manipulation tasks. 
-Paper link: https://arxiv.org/pdf/2602.07322
+| Stage | State | Numbers |
+| --- | --- | --- |
+| Method code (labels, oversampling, H-A2A policy, variants) | done, 53 tests pass | `tests/` |
+| Environment on WSL2 + RTX 4050 6 GB | done | MuJoCo 3.5.0, dm-control 1.0.37, fp16 |
+| Pick-Place Bowl data | done | 50 demos → 39 replay → 34 release; 87.8% of windows have no switch (proposal: 88%) |
+| Smoke test (train → checkpoint → sim rollouts) | passed | A2A and H-A2A, ~15 ms per policy call |
+| **Tier 1 training, Pick-Place Bowl** | **done** | A2A and H-A2A × seeds 0–4, 30 epochs, 4,110 optimizer steps each, ~72 min/run |
+| Tier 1 evaluation | **not started** | needs the evaluation protocol (next step) |
+| Stack Cube, Open Drawer data | not started | |
+| Tier 2 | not started | |
 
+### Results so far (training only, no task success yet)
 
-### Architecture
+All 10 runs finished without errors. Checkpoints (≈555 MB each) are in `il_outputs/tier1/bowl/<a2a|h_a2a>/seed<k>/checkpoints/30.ckpt`
+on the machine that trained them; they are not in git.
 
-```
-History States [s_{t-n+1}, ..., s_t] --encode--> history_latents (x_0)
-Visual Obs [img_{t-n+1}, ..., img_t] --encode--> obs_latents (condition)
+| | train loss epoch 0 → 29 | held-out-episode val loss, epochs 0/5/…/25 |
+| --- | --- | --- |
+| A2A (5 seeds) | 0.82–0.89 → 0.018–0.020 | 0.39–0.44 → 0.05 → … → 0.026 (falls steadily) |
+| H-A2A (5 seeds) | 2.31–2.40 → 0.015–0.016 | 1.01–1.08 → **0.45–0.61 at epoch 5** → 0.89–1.35 at epoch 25 (rises) |
 
-Flow Matching: x_0 --flow(condition)--> x_1 (future_action_latents)
+The two losses are not comparable (H-A2A's includes the event cross-entropy). What matters: **H-A2A's validation loss
+rises after epoch 5 while its training loss keeps falling**. The validation set is a single held-out episode (~130
+windows, ~16 with a switch), so one confidently wrong switch step costs a lot of cross-entropy; the event head is
+probably over-confident rather than useless. The protocol fixes the final epoch (no checkpoint selection), so this is
+reported, not tuned. The first thing the evaluation should do is split the held-out loss into arm and event parts and
+report event accuracy / switch-time error; the rollouts then decide.
 
-x_1 --decode--> Future Actions [a_t, a_{t+1}, ..., a_{t+k}]
-```
-<p align="center">
-  <img src="docs/source/_static/pipeline.png" width="50%" alt="A2A Pipeline">
-</p>
+## Setup (WSL2 Ubuntu, NVIDIA GPU)
 
-### Variants
-
-| Policy | Description |
-|--------|-------------|
-| `a2a` | Base Action-to-Action flow matching policy |
-| `a2a_noise` | Adds Gaussian noise to history actions for improved robustness |
-
-## Installation
-
-### Prerequisites
-
-This project is built on [RoboVerse](https://github.com/RoboVerseOrg/RoboVerse). Please follow the RoboVerse documentation for environment setup:
-
-1. **Create Conda Environment**
-   
-   Please refer to the [RoboVerse Documentation](https://roboverse.wiki/metasim/) for detailed installation instructions.
-
-2. **Install Simulators**
-   
-   A2A supports multiple simulators. Install the ones you need:
-   
-   - **Isaac Sim V5.0.0**: Follow [Isaac Sim Installation Guide](https://roboverse.wiki/metasim/get_started/installation)
-   - **MuJoCo**: Follow [MuJoCo Installation Guide](https://roboverse.wiki/metasim/get_started/installation)
-
-3. **Install A2A Dependencies**
-
-   ```bash
-   cd roboverse_learn/il/policies/a2a
-   pip install -r requirements.txt
-   ```
-
-4. **Fix Potential Issues (Optional)**
-   
-   If you encounter issues with zarr or hydra, run the setup script to fix them:
-   
-   ```bash
-   bash roboverse_learn/il/il_setup.sh
-   ```
-
-5. **Setup Weights & Biases (Optional)**
-   
-   Create a [Weights & Biases](https://wandb.ai/) account to obtain an API key for experiment logging.
-
-## Quick Start
-
-### 1. Collect Demonstration Data
+Linux or WSL2 only: the scripts are bash and headless rendering uses EGL.
 
 ```bash
-bash roboverse_learn/il/collect_demo.sh
+sudo apt update && sudo apt install -y libegl1 libgl1 libosmesa6 ffmpeg
+curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
+uv venv ~/venvs/h-a2a --python 3.10 && source ~/venvs/h-a2a/bin/activate
+cd <repo>
+uv pip install -e ".[mujoco]"
+uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
+uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
+uv pip install --upgrade hydra-core
+python -m pytest tests -q                         # 53 passed
 ```
 
-### 2. Train A2A Policy
+Pitfalls we hit (all fixed in code or pinned):
+
+- `dm_control` must match MuJoCo: MuJoCo 3.5.0 ↔ `dm-control==1.0.37`. Newer dm_control writes `class=` on
+  `<texture>` and MuJoCo 3.5.0 refuses the model.
+- If ROS (or anything else) puts Python packages on `PYTHONPATH`, run `unset PYTHONPATH` in the venv
+  (`echo 'unset PYTHONPATH' >> ~/venvs/h-a2a/bin/activate`). All our scripts do it themselves.
+- `MUJOCO_GL=egl`. An `EGLError` printed when Python exits is harmless.
+- `No module named 'OpenGL_accelerate'` in logs is an INFO message, harmless.
+- Newer `diffusers` no longer re-exports `Optional/Optimizer/Union`: fixed in `utils/lr_scheduler.py`.
+- Run scripts from the repo root; they set `PYTHONPATH=$(pwd)` themselves.
+
+## Reproduce the Pick-Place Bowl data (~25 min)
+
+Data is not in git (`roboverse_demo/`, `data_policy/` are ignored). Either copy the zarr from a teammate, or:
 
 ```bash
-bash roboverse_learn/il/il_run.sh \
-    --task_name_set close_box \
-    --policy_name a2a \
-    --train_enable True \
-    --eval_enable False
+mkdir -p logs
+bash scripts/h_a2a/collect_bowl.sh    2>&1 | tee logs/collect_bowl.log      # expect success 39, failed 11
+bash scripts/h_a2a/build_bowl_zarr.sh 2>&1 | tee logs/build_bowl_zarr.log   # expect 34 demos, no-switch 0.878
 ```
 
-### 3. Evaluate A2A Policy
+The first run downloads RoboVerse assets from Hugging Face. "Demo N failed too many times" lines are replays that do
+not reach the goal: expected, 11 of 50.
+
+## Train
 
 ```bash
-bash roboverse_learn/il/il_run.sh \
-    --task_name_set close_box \
-    --policy_name a2a \
-    --train_enable False \
-    --eval_enable True
+bash scripts/h_a2a/smoke_test.sh 2>&1 | tee logs/smoke_test.log              # ~10 min, both methods, 2 rollouts each
+bash scripts/h_a2a/train_tier1_bowl.sh 2>&1 | tee -a logs/tier1_bowl_queue.log  # A2A, H-A2A x seeds 0-4
 ```
 
-## Usage
+- `train_config=laptop_6gb` (used by the scripts): micro-batches of 8 × 4 gradient accumulation = the released batch
+  32 and 250 optimizer steps per epoch. Batch 32 needs ≈11.5 GB with fp16; on a 6 GB card it spills to shared memory
+  and runs 5–6× slower. On a ≥16 GB GPU, `train_config=default_train` gives the same optimization.
+- `train_tier1_bowl.sh` runs a 1-minute preflight, then the queue; finished runs are skipped, so re-running resumes.
+  `SEEDS="5 6" POLICIES="h_a2a" bash scripts/h_a2a/train_tier1_bowl.sh` overrides the queue.
+- Any policy by name: `policy_name=<config> python roboverse_learn/il/train.py --config-name=default_runner.yaml train_config=laptop_6gb ...`
+  (see `scripts/h_a2a/train_tier1_bowl.sh` for the full argument list).
+- `python scripts/h_a2a/bench_step.py --zarr <zarr>` shows data vs GPU time and peak memory per batch size.
 
-### Command Line Parameters
+## Conventions that must not change
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `--task_name_set` | `close_box` | Task name (e.g., `close_box`, `stack_cube`, `pick_cube`) |
-| `--policy_name` | `a2a` | Policy type (`a2a`, `a2a_noise`) |
-| `--sim_set` | `isaacsim` | Simulator (`isaacsim`, `mujoco`) |
-| `--demo_num` | `100` | Number of demonstrations |
-| `--train_enable` | `True` | Enable training |
-| `--eval_enable` | `True` | Enable evaluation |
-| `--num_epochs` | `200` | Number of training epochs |
-| `--gpu` | `0` | GPU device ID |
-| `--dr_level_collect` | `0` | Domain randomization level for data collection |
-| `--dr_level_eval` | `0` | Domain randomization level for evaluation |
+- **Action/state layout (RoboVerse joint_pos):** joints sorted by name →
+  `[finger1, finger2, joint1, …, joint7]`. Fingers are indices **0–1**, arm 2–8 (`finger_dims: [0, 1]` in
+  `h_a2a.yaml`). The proposal writes the arm first; the data does not.
+- b_t = 1 (closed) iff the commanded first finger < 0.02 (open 0.04, closed 0; human demos close to ≈0.005).
+  Labels always come from UNNORMALIZED actions.
+- Fixed before any evaluation: λ_g = 1, ρ = 4, 30 epochs, final epoch (no checkpoint selection), all 8 actions of
+  a chunk executed, A2A's 6 integration steps, fp16 for all methods, A2A-BCE threshold 0.5, A2A-Noise ε = 0.02 without
+  minibatch OT, A2A-Mask ε = 0.02 on the arm only.
+- Seeds 0–4 for the five-seed comparisons. Both methods of a seed train on the same GPU type; latency is measured on
+  one machine.
+- Do not edit training code (policy, runner, configs) while a training queue is running: every queued run imports the
+  code on disk when it starts.
 
-### Examples
+## What is in this repo
 
-**Train A2A on stack_cube task with Issac Sim:**
-```bash
-bash roboverse_learn/il/il_run.sh \
-    --task_name_set stack_cube \
-    --policy_name a2a \
-    --sim_set isaacsim \
-    --num_epochs 300 \
-    --gpu 0
-```
+| Path | What |
+| --- | --- |
+| `roboverse_learn/il/policies/h_a2a/labels.py` | b_t, k*, b_{t-1} from a window; Eq. 1 decode; ρ/(1+ρ) decision; finger targets; numpy labels for every sampler window (reproduces SequenceSampler padding); `event_statistics` |
+| `.../h_a2a/sampling.py` | `create_oversampled_dataloader`: drop-in for `create_dataloader`, switch windows weight ρ |
+| `.../h_a2a/h_a2a_policy.py` | `HA2AImagePolicy`: arm-only A2A flow with b_{t-1} in the condition; event head (CE) or per-step BCE head; keeps the last gripper command between calls (`reset()` per episode; `obs["gripper_cmd_prev"]` overrides for open-loop evaluation) |
+| `configs/policy_config/h_a2a.yaml` | H-A2A. Variants: `a2a_os` (A2A + oversampling), `a2a_bce`, `h_a2a_rho1`, `h_a2a_fullhist` (9-d source), `h_a2a_rho8`, `h_a2a_lambda05`, `h_a2a_lambda20` |
+| `configs/train_config/laptop_6gb.yaml` | batch 8 × 4 accumulation |
+| `runners/default_runner.py` | oversampled loader when `oversample_rho` is set; fp16 autocast + GradScaler; accumulation steps the optimizer every k micro-batches and EMA only on optimizer steps (released code stepped at micro-batch 0 and updated EMA every micro-batch); logs `optimizer_steps` |
+| `runners/default_eval_runner.py` | `reset()` also resets the policy |
+| `data2zarr_dp.py` | `--include_demos <file>` keeps only listed demos |
+| `utils/lr_scheduler.py`, `utils/visualization.py` | compatibility fixes (diffusers, matplotlib ≥ 3.9) |
+| `configs/dataset_config/robot_image_dataset.yaml` | dataset batch size follows the loader's |
+| `scripts/h_a2a/` | `collect_bowl.sh`, `select_demos.py`, `build_bowl_zarr.sh`, `zarr_stats.py`, `smoke_test.sh`, `bench_step.py`, `train_tier1_bowl.sh` |
+| `tests/` | `test_labels.py` (32), `test_h_a2a_policy.py` (21): labels, decode, threshold, padding, sampler, configs, loss/backward, inference, forced switch, runner hook |
 
-**Evaluate with domain randomization:**
-```bash
-bash roboverse_learn/il/il_run.sh \
-    --task_name_set close_box \
-    --policy_name a2a \
-    --train_enable False \
-    --eval_enable True \
-    --dr_level_eval 2
-```
+## Remaining work (in order)
 
-## Project Structure
-
-```
-├── roboverse_learn/
-│   └── il/
-│       ├── il_run.sh              # Main training/evaluation script
-│       ├── collect_demo.sh        # Demo collection script
-│       ├── train.py               # Training entry point
-│       ├── configs/               # Hydra configuration files
-│       │   └── policy_config/
-│       │       ├── a2a.yaml       # A2A policy config
-│       │       └── a2a_noise.yaml # A2A-Noise policy config
-│       └── policies/
-│           └── a2a/               # A2A policy implementation
-│               ├── a2a_policy.py
-│               ├── a2a_noise_policy.py
-│               ├── action_ae.py
-│               └── README.md
-├── data_policy/                   # Collected demonstration data
-└── il_outputs/                    # Training outputs and checkpoints
-```
-
-## Checkpoints
-
-Trained model checkpoints are saved at:
-```
-./il_outputs/{policy_name}/{task_name}/checkpoints/{epoch}.ckpt
-```
-
-## Supported Tasks
-
-The following tasks from RoboVerse are supported:
-
-- `close_box`
-- `stack_cube`
-- `pick_cube`
-- And more tasks from RoboVerse...
-
-Please refer to [RoboVerse Documentation](https://roboverse.wiki/) for the complete list of available tasks.
-
-## Real-Robot Deployment
-
-Deploying A2A on a real robot involves additional considerations beyond simulation. The following notes summarize practices we have validated and recommend for a smooth real-world setup.
-
-### Prerequisites
-
-Before moving to real-robot experiments, we **strongly recommend** the following progression:
-
-1. **Reproduce simulation results first.** Make sure you can reproduce A2A's advantage over baselines reported in the paper within simulation. This validates your training pipeline and gives you a reference point for debugging real-world issues.
-2. **Get Diffusion Policy working on the real robot before A2A.** DP serves as a sanity check for your data collection, observation pipeline, and low-level controller. Once DP runs reliably, switching to A2A is straightforward.
-
-### Recommended Setup
-
-- **Develop your real-robot API on top of this repo.** Porting A2A to a different codebase tends to introduce subtle bugs (action normalization, observation alignment, history buffering). Staying within this repo and adding a real-robot interface is the path of least resistance.
-- **Robot arm: Franka is recommended.** We have thoroughly validated A2A on Franka and the integration is essentially plug-and-play. Other arms are supported in principle, but expect some debugging effort around the control interface and others.
-
-### Key Implementation Notes
-
-- **Prefer continuous action signals.** A2A is grounded in the physical continuity of actions, which makes it most effective for tasks dominated by smooth, continuous control signals. For discrete or switch-like action dimensions (e.g., binary gripper open/close commands), this continuity prior provides limited benefit. Consider handling such dimensions with a separate head or post-processing.
-
-- **Use *executed* actions as the flow source, not commanded actions.**
-
-  > To enhance closed-loop robustness, the flow source should be the history of **executed** actions inferred from proprioceptive feedback, rather than the actions previously commanded by the policy. This accounts for imperfect low-level tracking and prevents compounding errors at deployment time.
-
-- **Add small Gaussian noise to history actions during training.** This improves robustness and preserves multi-modality of the learned distribution. We recommend a standard deviation of **0.02** as a good default.
-
-### Troubleshooting
-
-Real-robot deployment inevitably surfaces setup-specific issues. Don't be discouraged if the first few rollouts behave unexpectedly — iterate, log proprioceptive feedback, and compare against your simulation runs. Feel free to open an issue if you run into problems we can help with.
-
-## License
-
-This project is licensed under the Apache License 2.0.
-
-## Acknowledgments
-
-This project is built on top of [RoboVerse](https://github.com/RoboVerseOrg/RoboVerse). We thank the RoboVerse team for providing an excellent platform for robot learning research.
-
-## Citation
-
-If you find A2A useful in your research, please consider citing:
-
-```bibtex
-@inproceedings{a2a2026,
-    author={Jia, Jindou and Li, Gen and Chen, Xiangyu and An, Tuo and Hu, Yuxuan and Li, Jingliang and Guo, Xinying and Yang, Jianfei},
-    title     = {{A2A: Action-to-Action Flow Matching Policy}},
-    booktitle = {Proceedings of Robotics: Science and Systems},
-    year      = {2026},
-    address   = {Sydney, Australia},
-    month     = {July}
-}
-```
-
+1. **Evaluation protocol** (blocks every result):
+   - rollouts that do **not** stop at the first checker success; per-step log of gripper command, both measured
+     finger positions, gripper–object distance, success flags;
+   - **release-aware success** for Pick-Place Bowl: the first step where the released criterion holds, the gripper
+     has closed at least once, and both measured fingers ≥ 0.015 (34 demos: 30 reach it, 4 end below 0.015, the
+     re-grasp demo reaches it once);
+   - metrics: success (released and release-aware), switch-time error and false-switch rate (open-loop on held-out
+     episodes, using `gripper_cmd_prev`), toggles per episode, gripper–object distance at close, failure taxonomy
+     (approach / grasp / transport / release), arm jerk and SPARC, latency;
+   - statistics: exact permutation test over the 10 Bowl models (primary: H-A2A vs A2A, release-aware success),
+     Wilson intervals, bootstrap;
+   - speed: one 300-step episode currently takes ~50 s; profile (rendering, video writing) before running 100 states
+     × 10 models.
+2. **Held-out test states:** 100 new Pick-Place Bowl initial states sampled from the task file's ranges
+   (bowl/plate ±2.4 cm, initial joints σ ≈ 0.02 rad), one file shared by all methods and seeds; Stack Cube uses
+   trajectories 900–999 (97 replay).
+3. **Tier 1 evaluation:** A2A and H-A2A × 5 seeds on the 100 held-out Bowl states; A2A-Th (A2A's fingers
+   thresholded at 0.02) on every A2A checkpoint, no training; A2A also on the first 50 (seen) states for RQ1.
+   First diagnostic: held-out loss split into arm / event parts, event accuracy per checkpoint (see Results).
+4. **Stack Cube** (train trajectories 0–99, test 900–999) and **Open Drawer** (45 demos) data, with the same
+   collection → selection → zarr → `zarr_stats.py` steps (Stack: proposal expects 97% no-switch windows);
+   Tier 1 Stack Cube: A2A and H-A2A, seed 0.
+5. **Tier 2**, in the proposal's order as compute allows: Stack seeds 1–2; Bowl `a2a_os`, `a2a_bce`, A2A-Noise,
+   A2A-Mask and RQ3 ablations (`h_a2a_rho1`, `h_a2a_fullhist`) at 2 seeds; evaluation-only RQ4 (initial-pose
+   perturbation ±0.04/0.08/0.16 rad, forced release), one-step sampling, event-triggered replanning; sensitivity
+   (`h_a2a_rho8`, `h_a2a_lambda05`, `h_a2a_lambda20`); Open Drawer and RQ4(b). Not yet written: A2A-Noise and
+   A2A-Mask configs, A2A-Th wrapper, RQ4 perturbation code.
+6. **Analysis and report:** results table with per-seed numbers, failure taxonomy figure, switch-timing histograms,
+   latency table, an answer to each success criterion (a)/(b)/(c) of the proposal; report notes from the paper check
+   are in `CLAUDE.md`.
+7. Update the proposal's compute paragraph: local RTX 4050 (6 GB), ~1.07 s per optimizer step with 8 × 4
+   accumulation, ~72 min per Bowl run (was: Colab T4 estimates).

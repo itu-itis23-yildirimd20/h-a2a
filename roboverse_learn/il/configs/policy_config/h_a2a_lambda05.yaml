@@ -1,0 +1,6 @@
+# Sensitivity: lambda_g = 0.5
+defaults:
+  - h_a2a
+  - _self_
+
+lambda_g: 0.5

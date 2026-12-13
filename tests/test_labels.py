@@ -28,11 +28,11 @@ def make_window(closed_from=None, open_from=None, T=T, D=9):
     """One window (T, D). Fingers open (0.04) by default; closed (0.0) from index closed_from,
     open again from index open_from."""
     a = np.zeros((T, D), dtype=np.float32)
-    a[:, 7:9] = 0.04
+    a[:, 0:2] = 0.04
     if closed_from is not None:
-        a[closed_from:, 7:9] = 0.0
+        a[closed_from:, 0:2] = 0.0
     if open_from is not None:
-        a[open_from:, 7:9] = 0.04
+        a[open_from:, 0:2] = 0.04
     return a
 
 
@@ -88,8 +88,8 @@ def test_human_ramp_counts_once():
     # Pick-Place Bowl style ramp 0.04 -> 0 over 8 steps; crosses 0.02 exactly once
     a = make_window()
     ramp = np.linspace(0.04, 0.0, 8, dtype=np.float32)
-    a[FS + 1 : FS + 9, 7:9] = ramp[:, None]
-    a[FS + 9 :, 7:9] = 0.0
+    a[FS + 1 : FS + 9, 0:2] = ramp[:, None]
+    a[FS + 9 :, 0:2] = 0.0
     k, _ = labels_of(a)
     first_closed = FS + 1 + int(np.argmax(ramp < 0.02))
     assert k == [first_closed - FS + 1]
@@ -207,10 +207,10 @@ def buffer():
     # (length, grasp step, release step or None): 3 grasps + 2 releases = 5 events
     for length, g, r in [(40, 10, 22), (55, 15, 30), (23, 9, None)]:
         a = rng.normal(size=(length, 9)).astype(np.float32) * 0.1
-        a[:, 7:9] = 0.04
-        a[g:, 7:9] = 0.0
+        a[:, 0:2] = 0.04
+        a[g:, 0:2] = 0.0
         if r is not None:
-            a[r:, 7:9] = 0.04
+            a[r:, 0:2] = 0.04
         eps.append(a)
     action = np.concatenate(eps)
     ends = np.cumsum([len(e) for e in eps])

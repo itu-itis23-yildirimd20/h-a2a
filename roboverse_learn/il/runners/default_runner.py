@@ -156,7 +156,21 @@ class DefaultRunner(BaseRunner):
 
         # configure dataset
         dataset = hydra.utils.instantiate(cfg.dataset_config)
-        train_dataloader = create_dataloader(dataset, **cfg.train_config.dataloader)
+        oversample_rho = cfg.policy_config.get("oversample_rho", None)
+        if oversample_rho is not None:
+            # H-A2A / A2A+OS: switch windows drawn oversample_rho times more often
+            from roboverse_learn.il.policies.h_a2a.sampling import create_oversampled_dataloader
+
+            train_dataloader = create_oversampled_dataloader(
+                dataset,
+                rho=float(oversample_rho),
+                n_obs_steps=cfg.n_obs_steps,
+                chunk=cfg.n_action_steps,
+                seed=cfg.train_config.training_params.seed,
+                **cfg.train_config.dataloader,
+            )
+        else:
+            train_dataloader = create_dataloader(dataset, **cfg.train_config.dataloader)
         normalizer = dataset.get_normalizer()
 
         # configure validation dataset
@@ -218,6 +232,12 @@ class DefaultRunner(BaseRunner):
         # save batch for sampling
         train_sampling_batch = None
 
+        micro_step = 0
+        optimizer_steps = 0
+        use_amp = bool(cfg.train_config.training_params.get("mixed_precision", False)) and device.type == "cuda"
+        scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+        log.info(f"mixed precision (fp16): {use_amp}")
+
         if cfg.train_config.training_params.debug:
             cfg.train_config.training_params.num_epochs = 2
             cfg.train_config.training_params.max_train_steps = 3
@@ -249,25 +269,30 @@ class DefaultRunner(BaseRunner):
                         if train_sampling_batch is None:
                             train_sampling_batch = batch
 
-                        raw_loss = self.model.compute_loss(batch)
+                        # fp16 mixed precision (proposal: all methods; pilot losses match fp32 to 3 decimals)
+                        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+                            raw_loss = self.model.compute_loss(batch)
                         loss = (
                             raw_loss
                             / cfg.train_config.training_params.gradient_accumulate_every
                         )
-                        loss.backward()
+                        scaler.scale(loss).backward()
 
-                        # step optimizer
-                        if (
-                            self.global_step
-                            % cfg.train_config.training_params.gradient_accumulate_every
-                            == 0
-                        ):
-                            self.optimizer.step()
+                        # step optimizer once every gradient_accumulate_every micro-batches
+                        # (released code stepped at micro-batch 0, 1+k, ... and updated EMA every micro-batch)
+                        micro_step += 1
+                        optimizer_stepped = (
+                            micro_step % cfg.train_config.training_params.gradient_accumulate_every == 0
+                        )
+                        if optimizer_stepped:
+                            scaler.step(self.optimizer)
+                            scaler.update()
                             self.optimizer.zero_grad()
                             lr_scheduler.step()
+                            optimizer_steps += 1
 
                         # update ema
-                        if cfg.train_config.training_params.use_ema:
+                        if cfg.train_config.training_params.use_ema and optimizer_stepped:
                             ema.step(self.model)
 
                         # logging
@@ -276,6 +301,7 @@ class DefaultRunner(BaseRunner):
                         train_losses.append(raw_loss_cpu)
                         step_log = {
                             "train_loss": raw_loss_cpu,
+                            "optimizer_steps": optimizer_steps,
                             "global_step": self.global_step,
                             "epoch": self.epoch,
                             "lr": lr_scheduler.get_last_lr()[0],

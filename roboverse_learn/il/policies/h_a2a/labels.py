@@ -7,6 +7,10 @@ Conventions (match the released A2A code and the proposal):
     b_t = 1 (closed) if the first finger target u_t[0] < 0.02, else 0 (open)
           0.02 is the midpoint of open (0.04) and closed (0.0).
 
+    Layout in RoboVerse's joint_pos data: joints sorted by name, so the 9-d vector is
+        [panda_finger_joint1, panda_finger_joint2, panda_joint1, ..., panda_joint7]
+    i.e. fingers at indices 0 and 1, arm at 2..8 (checked on the MuJoCo Pick-Place Bowl demos).
+
     A training window has horizon T = 16 with n_obs_steps = 8:
 
         index:   0  ...  6      7     ...   14     15
@@ -33,7 +37,7 @@ from typing import Dict, Tuple
 import numpy as np
 import torch
 
-FINGER_IDX = 7  # first finger target in the 9-d action
+FINGER_IDX = 0  # first finger target in the 9-d action (RoboVerse order: fingers first)
 OPEN_VALUE = 0.04
 CLOSED_VALUE = 0.0
 THRESHOLD = 0.02  # midpoint of OPEN_VALUE and CLOSED_VALUE

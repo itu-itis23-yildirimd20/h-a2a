@@ -1,0 +1,6 @@
+# RQ3: H-A2A without oversampling (threshold 0.5)
+defaults:
+  - h_a2a
+  - _self_
+
+oversample_rho: 1

@@ -1,0 +1,18 @@
+# Same optimization as default_train (effective batch 32, 250 optimizer steps per epoch) on a
+# 6 GB GPU: batch 32 needs ~11.5 GB with fp16 and spills to shared memory (5.9 s/step on an
+# RTX 4050 Laptop); micro-batches of 8 x 4 accumulation fit in ~3.3 GB (~1.2 s per optimizer step).
+# Losses are batch means and the image encoder uses GroupNorm, so the gradient is that of batch 32.
+defaults:
+  - default_train
+  - _self_
+
+training_params:
+  gradient_accumulate_every: 4
+  max_train_steps: 1000   # micro-batches per epoch cap = 250 optimizer steps of 32
+  max_val_steps: 1000
+
+dataloader:
+  batch_size: 8
+
+val_dataloader:
+  batch_size: 8
