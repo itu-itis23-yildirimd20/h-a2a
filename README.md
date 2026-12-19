@@ -172,6 +172,44 @@ mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/ev
   per method mean ± std over seeds, failure counts, gripper switches, and the exact permutation test (252 splits;
   the smallest possible one-sided p is 1/252 = 0.004).
 
+## Stack Cube: how to do it (Tier 1, not started)
+
+Written so that anyone (or their Claude) can run it from this README. Read "Conventions that must not change" first.
+
+**Wait for one thing before training:** the H-A2A diagnosis of 2026-12-19 (`diagnose_bowl_today.sh`, Remaining work 2).
+If it finds a bug in the event head or its labels, it must be fixed before any Stack training. Data collection can start now.
+
+**Task.** `maniskill.stack_cube` (`roboverse_pack/tasks/maniskill/stack_cube.py`): put the red `cube` on the blue `base`;
+the checker is the cube inside a ±2 cm box relative to the base. 1,000 generated demonstrations,
+`roboverse_data/trajs/maniskill/stack_cube/v2/franka_v2.pkl.gz` (downloaded from Hugging Face on first use).
+The gripper closes once and is binary (no ramp, no release in the demonstrations); the proposal expects about 97% of
+windows without a switch.
+
+**Data (proposal: train on trajectories 0–99, test on 900–999).**
+1. Copy `scripts/h_a2a/collect_bowl.sh` to `collect_stack.sh`: task `maniskill.stack_cube`, `--cust_name=h_a2a`,
+   MuJoCo as for the bowl. `collect_demo.py` replays every trajectory of its split (`--split train` = first 90%,
+   0–899), so stop early: `--num_demo_success 100` (the pilot replayed all of 0–99), then check that the saved demos
+   are exactly 0–99.
+2. Keep demos whose commanded finger closes (`select_demos.py` checks close then release for the bowl: for Stack,
+   require the close only), build the zarr with `data2zarr_dp.py --include_demos`, then `zarr_stats.py`
+   (expect ~97% no-switch windows).
+3. Test states: trajectories 900–999 of the same file (the pilot replays 97 of them). Check that `get_traj` reads
+   the `.pkl.gz` file and that `evaluate.py --episodes 900:1000` (or `--split test` in collection) selects them.
+
+**Training.** Copy `train_tier1_bowl.sh` to `train_tier1_stack.sh`: same `policy_config` (`a2a`, `h_a2a`),
+`train_config=laptop_6gb`, 30 epochs, at most 250 optimizer steps per epoch (= 7,500 steps), `eval_enable=False`,
+output `il_outputs/tier1/stack/<policy>/seed<k>/`. Tier 1 = seed 0 for A2A and H-A2A (~2.2 h each on an RTX 4050);
+criterion (b) also needs seeds 1 and 2. **All Stack runs of a seed on the same GPU type** (proposal rule); run a
+40-micro-batch preflight first, as the bowl script does.
+
+**Evaluation.** `evaluate.py` is Bowl-specific (task name, `akita_black_bowl`/`plate`, release-aware success, lift
+height, failure types). Make a Stack version next to it (objects `cube`/`base`, success = the task checker, failure
+types approach / grasp / transport) without changing what the Bowl results used. Same as Bowl: final epoch, no
+checkpoint selection, A2A-Th on every A2A checkpoint, A2A also on the first 50 states of the file.
+Criterion (b) metrics, open-loop on the 97 replayed trajectories 900–999: switch-time error (a predicted close
+within the 12 steps before the demonstrated close counts as on time, otherwise the distance to it), false-switch
+rate, share of intermediate finger targets (0.005–0.035) in switch chunks; closed-loop: gripper-related failures.
+
 ## What is in this repo
 
 | Path | What |
@@ -186,7 +224,7 @@ mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/ev
 | `data2zarr_dp.py` | `--include_demos <file>` keeps only listed demos |
 | `utils/lr_scheduler.py`, `utils/visualization.py` | compatibility fixes (diffusers, matplotlib ≥ 3.9) |
 | `configs/dataset_config/robot_image_dataset.yaml` | dataset batch size follows the loader's |
-| `scripts/h_a2a/` | data and training: `collect_bowl.sh`, `select_demos.py`, `build_bowl_zarr.sh`, `zarr_stats.py`, `smoke_test.sh`, `bench_step.py`, `train_tier1_bowl.sh`; evaluation: `make_heldout_states.py`, `diagnose_heldout.py`, `evaluate.py`, `eval_check.sh`, `eval_tier1_bowl.sh`, `aggregate_eval.py` |
+| `scripts/h_a2a/` | data and training: `collect_bowl.sh`, `select_demos.py`, `build_bowl_zarr.sh`, `zarr_stats.py`, `smoke_test.sh`, `bench_step.py`, `train_tier1_bowl.sh`; evaluation: `make_heldout_states.py`, `diagnose_heldout.py`, `evaluate.py`, `eval_check.sh`, `eval_tier1_bowl.sh`, `aggregate_eval.py`; after the bowl results: `diagnose_event_head.py`, `bench_latency.py`, `diagnose_bowl_today.sh`, `evaluate_variant.py` + `eval_bowl_exploratory.sh` (exploratory switch threshold) |
 | `tests/` | `test_labels.py` (32), `test_h_a2a_policy.py` (21): labels, decode, threshold, padding, sampler, configs, loss/backward, inference, forced switch, runner hook; `test_evaluate.py` (15): release-aware success, failure types, A2A-Th, metrics, k from a chunk |
 
 ## Remaining work (in order)
