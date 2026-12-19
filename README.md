@@ -21,20 +21,42 @@ predicts k ∈ {0,…,8}: 0 = no switch in the chunk, k = the chunk step of the 
 once, fully, at k. Switch windows are sampled ρ = 4 times more often in training, and the decision threshold
 ρ/(1+ρ) = 0.8 undoes the prior shift this causes.
 
-## Status (2026-12-13)
+## Status (2026-12-19)
 
 | Stage | State | Numbers |
 | --- | --- | --- |
-| Method code (labels, oversampling, H-A2A policy, variants) | done, 53 tests pass | `tests/` |
+| Method code (labels, oversampling, H-A2A policy, variants) | done | `tests/` (68 tests with the evaluation tests) |
 | Environment on WSL2 + RTX 4050 6 GB | done | MuJoCo 3.5.0, dm-control 1.0.37, fp16 |
 | Pick-Place Bowl data | done | 50 demos → 39 replay → 34 release; 87.8% of windows have no switch (proposal: 88%) |
 | Smoke test (train → checkpoint → sim rollouts) | passed | A2A and H-A2A, ~15 ms per policy call |
 | **Tier 1 training, Pick-Place Bowl** | **done** | A2A and H-A2A × seeds 0–4, 30 epochs, 4,110 optimizer steps each, ~72 min/run |
-| Tier 1 evaluation | **not started** | needs the evaluation protocol (next step) |
+| Evaluation code (held-out states, offline diagnostic, release-aware rollouts, A2A-Th, results table + permutation test) | done | `eval_check.sh` passed; 3 parallel runs = 2.7× faster |
+| **Tier 1 evaluation, Pick-Place Bowl** | **done** | 20 runs, 1,750 episodes, ~3.5 h with `JOBS=3`; results below and in `docs/h_a2a/eval_tier1_bowl/` |
 | Stack Cube, Open Drawer data | not started | |
 | Tier 2 | not started | |
 
-### Results so far (training only, no task success yet)
+### Tier 1 Pick-Place Bowl results (2026-12-19)
+
+Release-aware success on the 100 held-out states, mean ± std over seeds 0–4 (full table: `docs/h_a2a/eval_tier1_bowl/results.md`):
+
+| method | release-aware success | per seed | main failures (500 episodes) | gripper switches / episode |
+| --- | --- | --- | --- | --- |
+| A2A-Th (A2A, fingers thresholded at 0.02) | **0.976 ± 0.029** | 0.93, 0.98, 0.97, 1.00, 1.00 | transport 7, release 3, grasp 2 | 2.42 |
+| A2A | 0.728 ± 0.225 (seen states: 0.824) | 0.48, 0.83, 0.49, 0.93, 0.91 | grasp_miss 73, transport 59 | 3.43 (154 re-grasp episodes) |
+| H-A2A | 0.244 ± 0.129 | 0.26, 0.13, 0.14, 0.45, 0.24 | release 153, no_close 136, grasp_miss 70 | 1.25 |
+
+- **Primary test (criterion a): not met.** H-A2A − A2A = −0.484, exact permutation test two-sided p = 0.008: H-A2A is worse.
+- **RQ1 holds:** A2A's failures are gripper failures (chattering, re-grasps); thresholding its finger output alone raises
+  success from 0.73 to 0.98.
+- **Why H-A2A fails:** its event head rarely switches. Offline on the held-out training episode it catches 21% of switch
+  windows (A2A: 97.5%); in rollouts 136/500 episodes never close and 193/500 close but never open. The decision rule
+  (switch if 1 − p0 > ρ/(1+ρ) = 0.8, fixed in the proposal) is too strict for a head that is rarely that sure.
+- Latency per policy call (measured under 3 parallel runs): A2A 63.7 ms, H-A2A 70.0 ms (+10%, criterion c borderline;
+  re-measure alone).
+- The grip–bowl distance at close (~9.5 cm) uses finger-body origins; recompute with the demonstrations' definition
+  before applying the proposal's 6.1 cm "premature" bound.
+
+### Training results (2026-12-13)
 
 All 10 runs finished without errors. Checkpoints (≈555 MB each) are in `il_outputs/tier1/bowl/<a2a|h_a2a>/seed<k>/checkpoints/30.ckpt`
 on the machine that trained them; they are not in git.
@@ -122,6 +144,34 @@ bash scripts/h_a2a/train_tier1_bowl.sh 2>&1 | tee -a logs/tier1_bowl_queue.log  
 - Do not edit training code (policy, runner, configs) while a training queue is running: every queued run imports the
   code on disk when it starts.
 
+## Evaluate (Tier 1, Pick-Place Bowl)
+
+```bash
+source ~/venvs/h-a2a/bin/activate && cd /mnt/c/Users/defne/Desktop/robotikproje
+mkdir -p logs && bash scripts/h_a2a/eval_check.sh 2>&1 | tee logs/eval_check.log          # ~15 min: checks + timing
+mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/eval_tier1_bowl.log   # overnight
+```
+
+- `make_heldout_states.py` writes the 100 held-out initial states (seed 20261213) as
+  `roboverse_data/trajs/libero90/..._traj_heldout100_v2.pkl` (the name must end in `_v2.pkl` for `get_traj`).
+  Same ranges as the task file: bowl and plate xy ±2.5 cm, arm joints N(file mean, file std) clipped to the file range;
+  median distance to the closest demonstration 1.3 cm.
+- `diagnose_heldout.py`: no simulator. Per checkpoint on the held-out training episode: loss split into arm and
+  gripper parts, arm MAE, gripper step accuracy, event accuracy, switch recall, false-switch rate, switch-time error.
+  A2A's binary command is its finger output thresholded at 0.02, so all methods are scored the same way.
+- `evaluate.py`: one checkpoint × one state set. Release-aware success (checker + closed at least once + both measured
+  fingers ≥ 0.015); does not stop at the first checker success, stops after release-aware success held 10 steps or at
+  300 steps. Logs every step to `episodes/NNNN.npz`, metrics to `episodes.jsonl` (resumable), `summary.json`.
+  Failure types: `no_close`, `grasp_miss` (closed, bowl never lifted 2 cm), `transport` (lifted, never on the plate),
+  `release` (on the plate, gripper never ended open). `--gripper_threshold` = A2A-Th. Camera renders rgb only
+  (the released evaluate also rendered depth, unused by the policy); `--video_every N` for videos.
+  The checkpoints were trained with `eval_enable=False`, so their stored eval config says end-effector control;
+  `evaluate.py` sets joint-position control as in `smoke_test.sh`.
+- `eval_tier1_bowl.sh`: 20 runs (A2A, H-A2A × 5 seeds held-out; A2A-Th × 5 held-out; A2A × 5 on the 50 seen
+  states), `JOBS` in parallel, re-run to continue. Ends with `aggregate_eval.py` → `eval_outputs/tier1/bowl/results.md`:
+  per method mean ± std over seeds, failure counts, gripper switches, and the exact permutation test (252 splits;
+  the smallest possible one-sided p is 1/252 = 0.004).
+
 ## What is in this repo
 
 | Path | What |
@@ -136,38 +186,28 @@ bash scripts/h_a2a/train_tier1_bowl.sh 2>&1 | tee -a logs/tier1_bowl_queue.log  
 | `data2zarr_dp.py` | `--include_demos <file>` keeps only listed demos |
 | `utils/lr_scheduler.py`, `utils/visualization.py` | compatibility fixes (diffusers, matplotlib ≥ 3.9) |
 | `configs/dataset_config/robot_image_dataset.yaml` | dataset batch size follows the loader's |
-| `scripts/h_a2a/` | `collect_bowl.sh`, `select_demos.py`, `build_bowl_zarr.sh`, `zarr_stats.py`, `smoke_test.sh`, `bench_step.py`, `train_tier1_bowl.sh` |
-| `tests/` | `test_labels.py` (32), `test_h_a2a_policy.py` (21): labels, decode, threshold, padding, sampler, configs, loss/backward, inference, forced switch, runner hook |
+| `scripts/h_a2a/` | data and training: `collect_bowl.sh`, `select_demos.py`, `build_bowl_zarr.sh`, `zarr_stats.py`, `smoke_test.sh`, `bench_step.py`, `train_tier1_bowl.sh`; evaluation: `make_heldout_states.py`, `diagnose_heldout.py`, `evaluate.py`, `eval_check.sh`, `eval_tier1_bowl.sh`, `aggregate_eval.py` |
+| `tests/` | `test_labels.py` (32), `test_h_a2a_policy.py` (21): labels, decode, threshold, padding, sampler, configs, loss/backward, inference, forced switch, runner hook; `test_evaluate.py` (15): release-aware success, failure types, A2A-Th, metrics, k from a chunk |
 
 ## Remaining work (in order)
 
-1. **Evaluation protocol** (blocks every result):
-   - rollouts that do **not** stop at the first checker success; per-step log of gripper command, both measured
-     finger positions, gripper–object distance, success flags;
-   - **release-aware success** for Pick-Place Bowl: the first step where the released criterion holds, the gripper
-     has closed at least once, and both measured fingers ≥ 0.015 (34 demos: 30 reach it, 4 end below 0.015, the
-     re-grasp demo reaches it once);
-   - metrics: success (released and release-aware), switch-time error and false-switch rate (open-loop on held-out
-     episodes, using `gripper_cmd_prev`), toggles per episode, gripper–object distance at close, failure taxonomy
-     (approach / grasp / transport / release), arm jerk and SPARC, latency;
-   - statistics: exact permutation test over the 10 Bowl models (primary: H-A2A vs A2A, release-aware success),
-     Wilson intervals, bootstrap;
-   - speed: one 300-step episode currently takes ~50 s; profile (rendering, video writing) before running 100 states
-     × 10 models.
-2. **Held-out test states:** 100 new Pick-Place Bowl initial states sampled from the task file's ranges
-   (bowl/plate ±2.4 cm, initial joints σ ≈ 0.02 rad), one file shared by all methods and seeds; Stack Cube uses
-   trajectories 900–999 (97 replay).
-3. **Tier 1 evaluation:** A2A and H-A2A × 5 seeds on the 100 held-out Bowl states; A2A-Th (A2A's fingers
-   thresholded at 0.02) on every A2A checkpoint, no training; A2A also on the first 50 (seen) states for RQ1.
-   First diagnostic: held-out loss split into arm / event parts, event accuracy per checkpoint (see Results).
+1. **Bowl analysis** from the saved per-step logs (`eval_outputs/tier1/bowl/*/seed*/*/episodes/*.npz`, not in git):
+   Wilson intervals and bootstrap, premature closes, arm jerk and SPARC up to the first close, switch-timing
+   histograms; latency of A2A vs H-A2A measured alone.
+2. **H-A2A diagnosis:** check the event labels against the policy's chunk alignment once more, the head's
+   p(no switch) on switch windows, and a threshold sweep offline. Exploratory (labelled post hoc, not the primary
+   test): H-A2A rollouts with threshold 0.5, no retraining.
+3. Stack Cube next (Tier 1), then criterion (b) needs Stack seeds 2–3.
 4. **Stack Cube** (train trajectories 0–99, test 900–999) and **Open Drawer** (45 demos) data, with the same
    collection → selection → zarr → `zarr_stats.py` steps (Stack: proposal expects 97% no-switch windows);
    Tier 1 Stack Cube: A2A and H-A2A, seed 0.
 5. **Tier 2**, in the proposal's order as compute allows: Stack seeds 1–2; Bowl `a2a_os`, `a2a_bce`, A2A-Noise,
    A2A-Mask and RQ3 ablations (`h_a2a_rho1`, `h_a2a_fullhist`) at 2 seeds; evaluation-only RQ4 (initial-pose
    perturbation ±0.04/0.08/0.16 rad, forced release), one-step sampling, event-triggered replanning; sensitivity
-   (`h_a2a_rho8`, `h_a2a_lambda05`, `h_a2a_lambda20`); Open Drawer and RQ4(b). Not yet written: A2A-Noise and
-   A2A-Mask configs, A2A-Th wrapper, RQ4 perturbation code.
+   (`h_a2a_rho8`, `h_a2a_lambda05`, `h_a2a_lambda20`); Open Drawer and RQ4(b). A2A-Th is `evaluate.py
+   --gripper_threshold`. Upstream already has an A2A-Noise policy (`policies/a2a/a2a_noise_policy.py`,
+   `policy_config/a2a_noise.yaml`): check its noise against the proposal before using it. Not yet written: A2A-Mask,
+   RQ4 perturbation code.
 6. **Analysis and report:** results table with per-seed numbers, failure taxonomy figure, switch-timing histograms,
    latency table, an answer to each success criterion (a)/(b)/(c) of the proposal; report notes from the paper check
    are in `CLAUDE.md`.

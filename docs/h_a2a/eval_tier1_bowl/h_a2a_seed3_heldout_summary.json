@@ -1,0 +1,21 @@
+{
+  "episodes": 100,
+  "success_release_aware": 0.45,
+  "success_stable": 0.37,
+  "success_checker_once": 0.75,
+  "success_checker_end": 0.71,
+  "failures": {
+    "transport": 8,
+    "release": 30,
+    "grasp_miss": 14,
+    "no_close": 3
+  },
+  "mean_gripper_switches": 1.93,
+  "episodes_with_regrasp": 20,
+  "mean_first_close_step": 68.91752577319588,
+  "mean_grip_bowl_dist_at_close": 0.1039163349676378,
+  "mean_bowl_plate_xy_at_release": 0.07835881347704868,
+  "policy_ms_mean": 9.865885078269471,
+  "policy_ms_replan_mean": 69.9720401755486,
+  "sim_ms_mean": 102.60040873999549
+}

@@ -59,7 +59,15 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
   `logs/tier1_bowl_*.log`, summary `logs/tier1_bowl_summary.txt`. Per-epoch losses in each run's `logs.json.txt`.
 - H-A2A's held-out-episode loss is lowest at epoch 5 and rises after (train loss keeps falling); A2A's falls
   steadily. The val set is one episode; check event accuracy / switch-time error per checkpoint before concluding.
-- Next: the evaluation protocol (README "Remaining work" 1), then held-out states, then Tier 1 evaluation.
+- Evaluation code written (evening 2026-12-13), tested only without the simulator (sandbox has no scene assets):
+  `make_heldout_states.py`, `diagnose_heldout.py`, `evaluate.py`, `eval_check.sh`, `eval_tier1_bowl.sh`,
+  `aggregate_eval.py`, `tests/test_evaluate.py`. Checkpoint cfgs carry the default end-effector eval config
+  (trained with eval_enable=False); `evaluate.py` forces joint_pos control. A2A-Th decides both fingers from
+  finger 1 (the finger that defines b_t). Measured fingers are compared with abs() >= 0.015.
+- 2026-12-19: Tier 1 Bowl evaluation done (README "Tier 1 Pick-Place Bowl results"). A2A-Th 0.976, A2A 0.728,
+  H-A2A 0.244; primary test not met (H-A2A worse, two-sided p = 0.008). H-A2A's event head rarely passes the 0.8
+  switch threshold. Results copied to docs/h_a2a/eval_tier1_bowl/ (eval_outputs/ is git-ignored).
+- Next: bowl analysis + H-A2A diagnosis (README Remaining work 1–2), then Stack Cube.
 
 ## Notes from checking the papers (for the report)
 

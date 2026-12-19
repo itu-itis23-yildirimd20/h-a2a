@@ -1,0 +1,16 @@
+{
+  "episodes": 100,
+  "success_release_aware": 1.0,
+  "success_stable": 1.0,
+  "success_checker_once": 1.0,
+  "success_checker_end": 1.0,
+  "failures": {},
+  "mean_gripper_switches": 2.42,
+  "episodes_with_regrasp": 19,
+  "mean_first_close_step": 57.06,
+  "mean_grip_bowl_dist_at_close": 0.08385402232408523,
+  "mean_bowl_plate_xy_at_release": 0.04914029004634358,
+  "policy_ms_mean": 9.370955557925502,
+  "policy_ms_replan_mean": 65.46751189419568,
+  "sim_ms_mean": 101.96742675640071
+}
