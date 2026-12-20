@@ -67,7 +67,11 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - 2026-12-19: Tier 1 Bowl evaluation done (README "Tier 1 Pick-Place Bowl results"). A2A-Th 0.976, A2A 0.728,
   H-A2A 0.244; primary test not met (H-A2A worse, two-sided p = 0.008). H-A2A's event head rarely passes the 0.8
   switch threshold. Results copied to docs/h_a2a/eval_tier1_bowl/ (eval_outputs/ is git-ignored).
-- Next: bowl analysis + H-A2A diagnosis (README Remaining work 1–2), then Stack Cube.
+- 2026-12-19/20: H-A2A diagnosis (no bug; event head memorises the demo trajectories; copycat and threshold ruled
+  out; latency +43%) and Tier 2 Bowl (rho1 0.54, fullhist 0.335, a2a_bce 0.78, a2a_os 0.645, a2a_os_th 0.985;
+  seeds 0-1). Scripts: train_tier2_bowl.sh, eval_tier2_bowl.sh (POLICIES/SEEDS env select runs).
+- Next: rest of Tier 2 Bowl (A2A-Noise eps 0.02 without OT, A2A-Mask: not configured yet; sensitivity lambda 0.5/2,
+  rho 8, seed 0), Stack Cube (Tier 1), analysis and report.
 
 ## Notes from checking the papers (for the report)
 

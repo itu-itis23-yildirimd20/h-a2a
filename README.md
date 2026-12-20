@@ -21,7 +21,7 @@ predicts k ∈ {0,…,8}: 0 = no switch in the chunk, k = the chunk step of the 
 once, fully, at k. Switch windows are sampled ρ = 4 times more often in training, and the decision threshold
 ρ/(1+ρ) = 0.8 undoes the prior shift this causes.
 
-## Status (2026-12-19)
+## Status (2026-12-21)
 
 | Stage | State | Numbers |
 | --- | --- | --- |
@@ -31,6 +31,7 @@ once, fully, at k. Switch windows are sampled ρ = 4 times more often in trainin
 | Smoke test (train → checkpoint → sim rollouts) | passed | A2A and H-A2A, ~15 ms per policy call |
 | **Tier 1 training, Pick-Place Bowl** | **done** | A2A and H-A2A × seeds 0–4, 30 epochs, 4,110 optimizer steps each, ~72 min/run |
 | Evaluation code (held-out states, offline diagnostic, release-aware rollouts, A2A-Th, results table + permutation test) | done | `eval_check.sh` passed; 3 parallel runs = 2.7× faster |
+| **Tier 2 Pick-Place Bowl: h_a2a_rho1, h_a2a_fullhist, a2a_bce, a2a_os (seeds 0, 1) + evaluation** | **done** | results below, `docs/h_a2a/eval_tier2_bowl/` |
 | **Tier 1 evaluation, Pick-Place Bowl** | **done** | 20 runs, 1,750 episodes, ~3.5 h with `JOBS=3`; results below and in `docs/h_a2a/eval_tier1_bowl/` |
 | Stack Cube, Open Drawer data | not started | |
 | Tier 2 | not started | |
@@ -55,6 +56,41 @@ Release-aware success on the 100 held-out states, mean ± std over seeds 0–4 (
   re-measure alone).
 - The grip–bowl distance at close (~9.5 cm) uses finger-body origins; recompute with the demonstrations' definition
   before applying the proposal's 6.1 cm "premature" bound.
+
+### Why H-A2A fails: checks (2026-12-19)
+
+| check | result |
+| --- | --- |
+| labels vs an independent recomputation from the zarr (4,391 windows) | 0 mismatches: no label bug |
+| event head on its training windows | p(switch) 1.00 on every switch window, k exact: fits its data perfectly |
+| event head on the held-out training episode | p(switch) 0.27 on switch windows (close 0.5–0.8, release ~0.0) |
+| switch threshold 0.8 → 0.5 (offline) | recall 0.21 → 0.26: the threshold is not the main cause |
+| measured finger history frozen (copycat test) | no change: the head does not use the finger positions |
+| training images vs rollout images | same camera, lights and colour means |
+| H-A2A on the 50 seen states (closed loop) | 0.244, same as held-out: rollouts leave the demonstrated trajectories even from seen starts |
+| latency alone on the GPU (`bench_latency.py`) | A2A 13.1 ms, H-A2A 18.9 ms per call (+43%): criterion (c) not met as implemented |
+
+Reading: the event head memorises the 34 demonstrated trajectories and does not generalise to new ones, worst for
+the release. Full numbers: `docs/h_a2a/eval_tier1_bowl/diagnose_event_head*.json`, `latency.json`.
+
+### Tier 2 Pick-Place Bowl results (2026-12-20)
+
+Release-aware success on the same 100 held-out states, seeds 0 and 1 (descriptive; compare with Tier 1 seeds 0 and 1).
+Full table: `docs/h_a2a/eval_tier2_bowl/results.md`.
+
+| method | seed 0 | seed 1 | mean | what it isolates |
+| --- | --- | --- | --- | --- |
+| A2A (Tier 1) | 0.48 | 0.83 | 0.655 | |
+| A2A+OS | 0.40 | 0.89 | 0.645 | oversampling on A2A: no effect |
+| A2A-Th (Tier 1) | 0.93 | 0.98 | 0.955 | binary output |
+| A2A+OS thresholded | 0.98 | 0.99 | 0.985 | |
+| H-A2A (Tier 1) | 0.26 | 0.13 | 0.195 | |
+| H-A2A, ρ=1 (no oversampling, threshold 0.5) | 0.52 | 0.56 | 0.540 | oversampling hurts the event head (×2.8 without it) |
+| H-A2A, 9-d history | 0.50 | 0.17 | 0.335 | gripper back in the source: small, unstable gain; 91 release failures |
+| A2A-BCE (per-step head, oversampling) | 0.68 | 0.88 | 0.780 | event-time vs per-step: per-step is far better |
+
+RQ3 reading (two seeds, not tested): thresholding is the dominant factor; the event-time head is the weak part of
+H-A2A, made worse by oversampling; oversampling does nothing for A2A.
 
 ### Training results (2026-12-13)
 

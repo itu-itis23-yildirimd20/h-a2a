@@ -30,7 +30,7 @@ THRESHOLDS = (0.5, 0.6, 0.7, 0.8)
 
 
 @torch.no_grad()
-def run(policy, cfg, ds, device, batch_size):
+def run(policy, cfg, ds, device, batch_size, freeze_fingers=False):
     from roboverse_learn.il.policies.h_a2a.labels import event_labels, window_event_labels_np
 
     n_obs, chunk = int(cfg.n_obs_steps), int(cfg.n_action_steps)
@@ -48,7 +48,12 @@ def run(policy, cfg, ds, device, batch_size):
         idx = np.minimum(np.arange(start, start + batch_size), N - 1)
         batch = ds.postprocess(ds[idx], device)
         raw = batch["action"].clone()
-        nobs = policy.normalizer.normalize({k: v.clone() for k, v in batch["obs"].items()})
+        obs = {k: v.clone() for k, v in batch["obs"].items()}
+        if freeze_fingers:  # copycat test: the measured fingers did not move during the observed history
+            fd = list(policy.finger_dims)
+            ap = obs["agent_pos"]
+            ap[:, :n_obs, fd] = ap[:, :1, fd].expand(-1, n_obs, -1)
+        nobs = policy.normalizer.normalize(obs)
         k_star, b_prev = event_labels(raw, n_obs_steps=n_obs, chunk=chunk, finger_idx=fi)
         _, _, head_in = policy._encode(nobs, b_prev)
         prob = torch.softmax(policy.gripper_net(head_in).float(), dim=-1)
@@ -87,6 +92,8 @@ def main():
     ap.add_argument("--batch_size", type=int, default=32)
     ap.add_argument("--out", default="eval_outputs/tier1/bowl/diagnose_event_head.json")
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--freeze_fingers", action="store_true",
+                    help="copycat test: replace the measured finger history by its first value (no movement)")
     args = ap.parse_args()
     os.chdir(ROOT)
     import diagnose_heldout as D
@@ -103,7 +110,8 @@ def main():
             key = (str(cfg.dataset_config.zarr_path), split)
             if key not in cache:
                 cache[key] = D.make_dataset(cfg, split, args.batch_size)
-            r = {"ckpt": ck, "seed": seed, "split": split, **run(policy, cfg, cache[key], device, args.batch_size)}
+            r = {"ckpt": ck, "seed": seed, "split": split, "freeze_fingers": args.freeze_fingers,
+                 **run(policy, cfg, cache[key], device, args.batch_size, args.freeze_fingers)}
             results.append(r)
             f = lambda v: " - " if v is None else f"{v:.2f}"  # noqa: E731
             print(f"seed{seed} {split:5s} | windows {r['windows']} switch {r['switch_windows']} | label mismatches {r['label_mismatches']} | "

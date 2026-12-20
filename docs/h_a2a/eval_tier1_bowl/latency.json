@@ -1,0 +1,41 @@
+{
+  "device": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "results": [
+    {
+      "ckpt": "il_outputs/tier1/bowl/a2a/seed0/checkpoints/30.ckpt",
+      "policy": "a2a",
+      "seed": 0,
+      "calls": 200,
+      "median_ms": 13.254966500028331,
+      "mean_ms": 13.57251091000137,
+      "p90_ms": 14.803914000015084
+    },
+    {
+      "ckpt": "il_outputs/tier1/bowl/h_a2a/seed0/checkpoints/30.ckpt",
+      "policy": "h_a2a",
+      "seed": 0,
+      "calls": 200,
+      "median_ms": 18.94948899999349,
+      "mean_ms": 19.42111946999745,
+      "p90_ms": 21.10348119997525
+    },
+    {
+      "ckpt": "il_outputs/tier1/bowl/a2a/seed1/checkpoints/30.ckpt",
+      "policy": "a2a",
+      "seed": 1,
+      "calls": 200,
+      "median_ms": 13.076096499986534,
+      "mean_ms": 13.613268779997156,
+      "p90_ms": 14.988801300000887
+    },
+    {
+      "ckpt": "il_outputs/tier1/bowl/h_a2a/seed1/checkpoints/30.ckpt",
+      "policy": "h_a2a",
+      "seed": 1,
+      "calls": 200,
+      "median_ms": 18.907385500000373,
+      "mean_ms": 19.10700683999977,
+      "p90_ms": 20.349670000035758
+    }
+  ]
+}
