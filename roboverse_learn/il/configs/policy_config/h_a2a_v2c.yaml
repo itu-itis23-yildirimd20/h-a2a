@@ -1,0 +1,10 @@
+# H-A2A v2c candidate (post hoc, chosen on validation states): no oversampling + stop-grad + dropout 0.3 + label smoothing (sigma 1 step)
+defaults:
+  - h_a2a
+  - _self_
+
+_target_: roboverse_learn.il.policies.h_a2a.h_a2a_v2_policy.HA2AV2ImagePolicy
+oversample_rho: 1
+head_stop_grad: true
+head_dropout: 0.3
+label_smooth_sigma: 1.0

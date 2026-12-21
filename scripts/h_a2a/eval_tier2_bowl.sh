@@ -18,14 +18,17 @@ HELDOUT="roboverse_data/trajs/libero90/libero_90_kitchen_scene1_put_the_black_bo
 [ -f "${HELDOUT}" ] || python scripts/h_a2a/make_heldout_states.py
 
 jobs_file=$(mktemp)
+POLICIES=${POLICIES:-"h_a2a_rho1 h_a2a_fullhist a2a_bce a2a_os"}   # e.g. POLICIES="h_a2a_lambda05 h_a2a_lambda20 h_a2a_rho8" SEEDS="0"
 for S in ${SEEDS}; do
-  for P in h_a2a_rho1 h_a2a_fullhist a2a_bce a2a_os; do
+  for P in ${POLICIES}; do
     echo "${P}/seed${S}/heldout ${CK}/${P}/seed${S}/checkpoints/30.ckpt heldout" >> "${jobs_file}"
   done
 done
-for S in ${SEEDS}; do
-  echo "a2a_os_th/seed${S}/heldout ${CK}/a2a_os/seed${S}/checkpoints/30.ckpt heldout --gripper_threshold" >> "${jobs_file}"
-done
+if [[ " ${POLICIES} " == *" a2a_os "* ]]; then
+  for S in ${SEEDS}; do
+    echo "a2a_os_th/seed${S}/heldout ${CK}/a2a_os/seed${S}/checkpoints/30.ckpt heldout --gripper_threshold" >> "${jobs_file}"
+  done
+fi
 
 run_job() {
   local name=$1 ckpt=$2 states=$3; shift 3

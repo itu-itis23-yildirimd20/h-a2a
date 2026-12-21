@@ -1,0 +1,8 @@
+# H-A2A v2a candidate (post hoc, chosen on validation states): no oversampling + stop-grad
+defaults:
+  - h_a2a
+  - _self_
+
+_target_: roboverse_learn.il.policies.h_a2a.h_a2a_v2_policy.HA2AV2ImagePolicy
+oversample_rho: 1
+head_stop_grad: true

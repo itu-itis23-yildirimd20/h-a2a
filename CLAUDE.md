@@ -84,3 +84,6 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - VITA: without the decoder-through-ODE loss the latent space collapses (0% success); keep A2A's consistency and
   flow-reconstruction terms on the arm.
 - TOPS (2610.36694) not yet checked: the 76.9% gripper-loading claim rests on it.
+- 2026-12-21: sensitivity (seed 0: lambda05 0.54, lambda20 0.12, rho8 0.11) and v2 selection on 50 validation
+  states: v2b (rho1 + head dropout 0.3 + label smoothing 1) 0.70 wins; v2a/v2c (stop-grad) 0.00, never release.
+  Next: WINNER=h_a2a_v2b bash scripts/h_a2a/v2_final.sh; then push v2 files + docs/h_a2a/v2_select.

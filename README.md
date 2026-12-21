@@ -92,6 +92,30 @@ Full table: `docs/h_a2a/eval_tier2_bowl/results.md`.
 RQ3 reading (two seeds, not tested): thresholding is the dominant factor; the event-time head is the weak part of
 H-A2A, made worse by oversampling; oversampling does nothing for A2A.
 
+### Sensitivity (2026-12-21, seed 0, 100 test states; descriptive)
+
+H-A2A seed 0 at λ=1, ρ=4: 0.26. λ=0.5: **0.54**, λ=2: 0.12, ρ=1: 0.52, ρ=8: 0.11. Stronger gripper loss or more
+oversampling makes the event head worse; weaker makes it better.
+
+### H-A2A v2 selection (2026-12-21, post hoc, on 50 VALIDATION states, seed 20261221; test states untouched)
+
+All candidates without oversampling (ρ=1), seed 0. Rule fixed before the results: highest release-aware success,
+the simpler candidate if within 0.04 (order ρ=1 < v2a < v2b < v2c).
+
+| candidate | change | validation success | failures (50) |
+| --- | --- | --- | --- |
+| H-A2A (Tier 1) | | 0.28 | release 18, no_close 10 |
+| ρ=1 | no oversampling | 0.56 | release 11 |
+| v2a | + stop-gradient into the encoders | **0.00** | release 43 (bowl on the plate in 86%, never released) |
+| **v2b** | + head dropout 0.3 + label smoothing σ=1 | **0.70** | no_close 7, grasp_miss 7, release 0 |
+| v2c | all three | **0.00** | release 46 |
+| A2A / A2A-Th (reference) | | 0.52 / 1.00 | |
+
+**Winner: `h_a2a_v2b`.** Reading: the head must shape the image features to learn the release (with stop-gradient it
+never releases), but unregularised it memorises the demonstrations; dropout and soft timing targets keep the shaping
+and stop the memorising. Next: `WINNER=h_a2a_v2b bash scripts/h_a2a/v2_final.sh` (seeds 0-4, then the 100 test states
+once). Full tables: `docs/h_a2a/v2_select/`.
+
 ### Training results (2026-12-13)
 
 All 10 runs finished without errors. Checkpoints (≈555 MB each) are in `il_outputs/tier1/bowl/<a2a|h_a2a>/seed<k>/checkpoints/30.ckpt`
