@@ -87,3 +87,5 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - 2026-12-21: sensitivity (seed 0: lambda05 0.54, lambda20 0.12, rho8 0.11) and v2 selection on 50 validation
   states: v2b (rho1 + head dropout 0.3 + label smoothing 1) 0.70 wins; v2a/v2c (stop-grad) 0.00, never release.
   Next: WINNER=h_a2a_v2b bash scripts/h_a2a/v2_final.sh; then push v2 files + docs/h_a2a/v2_select.
+- 2026-12-23: v2b final, 100 test states, seeds 0-4: 0.692 +- 0.063 (H-A2A 0.244, p 0.008; A2A 0.728, p 0.73;
+  A2A-Th 0.976, p 0.008). Bowl experiments done. Next: Stack Cube (teammates), analysis metrics, latency, report.

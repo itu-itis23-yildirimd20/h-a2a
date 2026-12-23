@@ -21,7 +21,7 @@ predicts k ∈ {0,…,8}: 0 = no switch in the chunk, k = the chunk step of the 
 once, fully, at k. Switch windows are sampled ρ = 4 times more often in training, and the decision threshold
 ρ/(1+ρ) = 0.8 undoes the prior shift this causes.
 
-## Status (2026-12-21)
+## Status (2026-12-23)
 
 | Stage | State | Numbers |
 | --- | --- | --- |
@@ -115,6 +115,23 @@ the simpler candidate if within 0.04 (order ρ=1 < v2a < v2b < v2c).
 never releases), but unregularised it memorises the demonstrations; dropout and soft timing targets keep the shaping
 and stop the memorising. Next: `WINNER=h_a2a_v2b bash scripts/h_a2a/v2_final.sh` (seeds 0-4, then the 100 test states
 once). Full tables: `docs/h_a2a/v2_select/`.
+
+### H-A2A v2b on the test states (2026-12-23, post hoc, descriptive)
+
+`h_a2a_v2b` (no oversampling, head dropout 0.3, label smoothing σ=1), seeds 0-4, the same 100 test states, evaluated once.
+Full table: `docs/h_a2a/v2_final/results.md`.
+
+| method | per seed | mean ± std | vs v2b: exact permutation p (two-sided) |
+| --- | --- | --- | --- |
+| **H-A2A v2b** | 0.67, 0.72, 0.68, 0.61, 0.78 | **0.692 ± 0.063** | |
+| H-A2A (Tier 1) | 0.26, 0.13, 0.14, 0.45, 0.24 | 0.244 ± 0.129 | 0.008 (v2b better, +0.45) |
+| A2A | 0.48, 0.83, 0.49, 0.93, 0.91 | 0.728 ± 0.225 | 0.73 (no difference) |
+| A2A-Th | 0.93, 0.98, 0.97, 1.00, 1.00 | 0.976 ± 0.029 | 0.008 (A2A-Th better, +0.28) |
+
+- Validation predicted the test well (seed 0: 0.70 on validation, 0.67 on test).
+- v2b fixes the memorisation: from 0.24 to 0.69, as good as A2A and with a third of its seed-to-seed spread; 2.50
+  gripper switches per episode (A2A 3.43). It does not reach thresholded A2A.
+- Failures (500 episodes): grasp_miss 72, release 35, transport 27, no_close 20.
 
 ### Training results (2026-12-13)
 
