@@ -166,7 +166,7 @@ def summarize(rows: list[dict]) -> dict:
 # simulator side
 # --------------------------------------------------------------------------------------------------
 
-def load_policy_runner(ckpt_path, scenario, device, out_dir):
+def load_policy_runner(ckpt_path, scenario, device, out_dir, task=TASK):
     import dill
     import torch
     from omegaconf import OmegaConf
@@ -183,7 +183,7 @@ def load_policy_runner(ckpt_path, scenario, device, out_dir):
     cfg.eval_config.policy_runner.obs.obs_type = "joint_pos"
     cfg.eval_config.policy_runner.action.action_type = "joint_pos"
     cfg.eval_config.policy_runner.action.delta = 0
-    cfg.eval_config.eval_args.task = TASK
+    cfg.eval_config.eval_args.task = task
     cfg.eval_config.eval_args.sim = "mujoco"
     payload["cfg"] = cfg
 
@@ -193,7 +193,7 @@ def load_policy_runner(ckpt_path, scenario, device, out_dir):
 
             from roboverse_learn.il.configs.base_config import DiffusionPolicyCfg
 
-            self.task_name = TASK
+            self.task_name = task
             default_runner.load_payload(payload, exclude_keys=("optimizer",), include_keys=None)
             policy = default_runner.ema_model if cfg.train_config.training_params.use_ema else default_runner.model
             policy.to(torch.device(self.device)).eval()
@@ -209,7 +209,7 @@ def load_policy_runner(ckpt_path, scenario, device, out_dir):
 
     runner = DefaultRunner(cfg, output_dir=str(out_dir))
     runner.optimizer = None  # never needed here
-    eval_runner = _EvalRunner(runner, scenario=scenario, num_envs=1, checkpoint_path=ckpt_path, device=device, task_name=TASK)
+    eval_runner = _EvalRunner(runner, scenario=scenario, num_envs=1, checkpoint_path=ckpt_path, device=device, task_name=task)
     info = {
         "policy_target": cfg.policy_config._target_,
         "policy_name": str(cfg.get("policy_name", "")),
@@ -257,7 +257,8 @@ def grip_point_fn(body_names):
     return (lambda body_state: body_state[0, idx, :3].mean(0).cpu().numpy()), label
 
 
-def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, want_video):
+def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, want_video, grasped=BOWL, target=PLATE, needs_release=True):
+    """grasped / target: object names logged as "bowl" / "plate" (other tasks reuse the same metrics)."""
     import torch
 
     sync = torch.cuda.synchronize if (torch.cuda.is_available() and "cuda" in args.device) else (lambda: None)
@@ -288,11 +289,11 @@ def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, 
         rs_after = obs.robots[ROBOT]
         fingers_after = rs_after.joint_pos[0, finger_cols].cpu().numpy()
         chk = bool(success[0])
-        ra = release_aware(chk, closed_once, fingers_after)
+        ra = release_aware(chk, closed_once, fingers_after) if needs_release else bool(chk and closed_once)
         log["cmd"].append(cmd)
         log["qpos"].append(qpos)
-        log["bowl"].append(obs.objects[BOWL].root_state[0, :3].cpu().numpy())
-        log["plate"].append(obs.objects[PLATE].root_state[0, :3].cpu().numpy())
+        log["bowl"].append(obs.objects[grasped].root_state[0, :3].cpu().numpy())
+        log["plate"].append(obs.objects[target].root_state[0, :3].cpu().numpy())
         log["grip"].append(grip_fn(rs_after.body_state))
         log["checker"].append(chk)
         log["release_aware"].append(ra)
