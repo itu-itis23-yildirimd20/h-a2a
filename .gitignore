@@ -78,6 +78,7 @@ IsaacLab
 *.log
 _data
 *.ipynb
+!notebooks/h_a2a_colab.ipynb
 
 *.avi
 *.mp4

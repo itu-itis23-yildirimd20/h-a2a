@@ -62,6 +62,7 @@ Choices are made on the `dev` states only (`--split dev`), final numbers come fr
 | --- | --- |
 | `scripts/h_a2a/task_sim.py` | the three tasks: demonstrations, dev / test states, simulator |
 | `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
+| `scripts/h_a2a/analyze_tasks.py` | results tables, intervals and exact tests from one or several results folders |
 | `scripts/h_a2a/state_study.py` | the same policies on object poses instead of images: minutes per run on a CPU, for choosing what to train |
 | `policies/h_a2a/h_a2a_v3_policy.py` | H-A2A v3: v2b + late-switch training examples + event head that sees the arm plan |
 
@@ -206,7 +207,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 96 passed
+python -m pytest tests -q                         # 99 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):

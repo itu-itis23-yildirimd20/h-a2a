@@ -1,0 +1,56 @@
+"""Statistics of the three-task results table."""
+
+import json
+import pathlib
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "h_a2a"))
+
+from analyze_tasks import compare, interval, load, report, sign_flip_test  # noqa: E402
+
+
+def rows(successes, n=100):
+    return [
+        {"episode": i, "success_release_aware": i < successes, "failure": None if i < successes else "grasp_miss", "n_gripper_switches": 2, "policy_ms_replan_mean": 10.0}
+        for i in range(n)
+    ]
+
+
+def write(store, task, method, seed, successes):
+    d = store / "eval" / task / method / f"seed{seed}" / "test"
+    d.mkdir(parents=True)
+    (d / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reversed(rows(successes))))
+
+
+def test_sign_flip_reaches_its_smallest_p_with_five_seeds():
+    d, p = sign_flip_test([0.5, 0.6, 0.7, 0.5, 0.6], [0.9, 0.9, 0.9, 0.9, 0.9])
+    assert d == pytest.approx(0.32) and p == pytest.approx(2 / 32)
+    assert sign_flip_test([0.5, 0.6], [0.6, 0.5])[1] == 1.0
+
+
+def test_interval_covers_the_mean_and_shrinks_without_spread():
+    wide = interval({s: rows(k) for s, k in enumerate((10, 50, 90))})
+    tight = interval({s: rows(50) for s in range(3)})
+    assert wide[0] < 0.5 < wide[1] and tight[0] < 0.5 < tight[1]
+    assert tight[1] - tight[0] < wide[1] - wide[0]
+    np.testing.assert_allclose(interval({0: rows(100), 1: rows(100)}), [1.0, 1.0])
+
+
+def test_report_from_two_folders_and_duplicate_runs(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for s in range(5):
+        write(a, "bowl", "a2a", s, 40 + s)
+        write(a, "bowl", "a2a_th", s, 80 + s)
+        write(b, "bowl", "h_a2a_v3", s, 90 + s)
+    data = load([a, b], "test")
+    assert [r["episode"] for r in data["bowl"]["a2a"][0]][:3] == [0, 1, 2]
+    assert compare(data["bowl"], "a2a", "h_a2a_v3")[1:] == (pytest.approx(2 / 252), "permutation")
+    assert compare(data["bowl"], "a2a", "a2a_th")[1:] == (pytest.approx(2 / 32), "sign flip")
+    text = report(data)
+    assert "| a2a | 0.420 ± 0.016 |" in text and "| h_a2a_v3 − a2a | +0.500 | 0.008 | permutation |" in text
+    write(b, "bowl", "a2a", 0, 1)
+    with pytest.raises(AssertionError, match="twice"):
+        load([a, b], "test")
