@@ -43,7 +43,7 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - `tee logs/x.log` needs `logs/` to exist first: `mkdir -p logs && ...`.
 - Speed: ~1.07 s per optimizer step (8 × 4), ~72 min per Bowl run; one 300-step evaluation episode ~50 s (not yet
   profiled). Batch 32 at once needs ~11.5 GB and spills to shared memory (5–6× slower).
-- Tests: `python -m pytest tests -q` → 90 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
+- Tests: `python -m pytest tests -q` → 96 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
 - Git: `.gitattributes` forces LF; 94 upstream files under `roboverse_pack/tasks/` are CRLF in the index, leave them.
   Defne runs git from Git Bash on Windows; from WSL run `git config core.filemode false` first. Push credentials live
   on the Windows side. Data, checkpoints and logs are git-ignored (`roboverse_demo/`, `data_policy/`, `il_outputs/`,

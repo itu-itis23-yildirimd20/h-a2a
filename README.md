@@ -54,6 +54,8 @@ python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_
 
 It collects the data, trains (30 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
 every finished piece to `<folder>`; running it again continues. A2A checkpoints are also evaluated with thresholded fingers (A2A-Th).
+The motionless end of a demonstration is cut before training: every Stack Cube file is padded to 248 steps, a median of 117 of
+them after the cube is in place, so almost half of the untrimmed windows show a robot that stands still.
 Choices are made on the `dev` states only (`--split dev`), final numbers come from the `test` states.
 
 | file | what |
@@ -204,7 +206,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 90 passed
+python -m pytest tests -q                         # 96 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):

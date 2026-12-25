@@ -37,6 +37,7 @@ class TaskSpec:
     max_step: int
     demos: tuple[int, int]  # demonstrations used for training
     needs_release: bool  # success requires an open gripper at the end
+    cubes: tuple[str, ...] = ()  # objects that look the same after a quarter turn (state_study.py)
     # new initial states: box (x_lo, x_hi, y_lo, y_hi) per moving object. None = the file has spare demonstrations
     boxes: dict | None = field(default=None, hash=False)
     test_demos: tuple[int, int] | None = None
@@ -81,6 +82,7 @@ SPECS = {
         max_step=300,
         demos=(0, 100),
         needs_release=False,  # the demonstrations end while the cube is still held
+        cubes=("cube", "base"),
         test_demos=(900, 1000),
         dev_demos=(800, 900),
     ),
@@ -189,17 +191,39 @@ def action_matrix(actions) -> np.ndarray:
     return np.array([[float(np.ravel(get(a)[j])[0]) for j in JOINTS] for a in actions])
 
 
+def trim_still_tail(actions: np.ndarray, tol: float = 2e-3) -> np.ndarray:
+    """
+    Cut the steps at the end of a (T, 9) target sequence in which nothing moves any more. Every Stack Cube file is padded to
+    248 steps: a median of 117 of them hold the finished pose, so almost half of the training windows would show a robot
+    that stands still. The LIBERO files have no such tail (at most 3 steps).
+    """
+    moving = np.flatnonzero(np.abs(actions - actions[-1]).max(axis=1) >= tol)
+    return actions[: moving[-1] + 2] if len(moving) else actions[:1]
+
+
 def action_dict(row) -> list[dict]:
     return [{ROBOT: {"dof_pos_target": {j: float(v) for j, v in zip(JOINTS, row)}}}]
 
 
+def pose_features(pose: np.ndarray, cube: bool) -> np.ndarray:
+    """
+    (7,) position + quaternion (w, x, y, z) -> the same pose with w >= 0, because q and -q are one rotation. A cube also gets
+    cos and sin of four times its yaw, which do not change after a quarter turn.
+    """
+    pos, q = pose[:3], pose[3:7] * (-1.0 if pose[3] < 0 else 1.0)
+    if not cube:
+        return np.concatenate([pos, q])
+    yaw = np.arctan2(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] ** 2 + q[3] ** 2))
+    return np.concatenate([pos, q, [np.cos(4 * yaw), np.sin(4 * yaw)]])
+
+
 def observe(obs, spec: TaskSpec) -> tuple[np.ndarray, np.ndarray]:
-    """(9,) measured joints and the (D,) poses (and joints) of the task objects."""
+    """(9,) measured joints and the (D,) pose features (and joints) of the task objects."""
     q = obs.robots[ROBOT].joint_pos[0].cpu().numpy().astype(np.float32)
     parts = []
     for name in spec.objects:
         o = obs.objects[name]
-        parts.append(o.root_state[0, :7].cpu().numpy())
+        parts.append(pose_features(o.root_state[0, :7].cpu().numpy(), name in spec.cubes))
         jp = getattr(o, "joint_pos", None)
         if jp is not None:
             parts.append(jp[0].cpu().numpy())

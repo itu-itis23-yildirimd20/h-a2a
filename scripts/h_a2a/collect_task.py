@@ -5,6 +5,7 @@ Differences from collect_bowl.sh + build_bowl_zarr.sh (kept for the first-stage 
   * --gripper chooses the finger targets that are executed and stored: "recorded" (as released), "threshold" or "motion"
     (binary commands recovered from the recorded finger positions, see policies/h_a2a/gripper_commands.py)
   * a demonstration is kept when the task success still holds at its end (with an open gripper where the task needs it)
+  * the motionless end of a demonstration is cut (Stack Cube files are padded to 248 steps)
   * same camera, lights and reset as evaluate_task.py, frames stored without video compression
   * several worker processes
 
@@ -27,7 +28,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import numpy as np
-from task_sim import ROOT, SPECS, action_dict, action_matrix, fingers_open, load_traj, make_env, observe
+from task_sim import ROOT, SPECS, action_dict, action_matrix, fingers_open, load_traj, make_env, observe, trim_still_tail
 
 EXTRA_STEPS = 10  # the last target is held this long, so the recording ends with a settled scene
 
@@ -60,6 +61,7 @@ def worker(args, part: pathlib.Path):
     for i in range(lo + args.worker, hi, args.jobs):
         A = action_matrix(actions[i])
         A[:, :2] = command_targets(A[:, :2], args.gripper)
+        A = trim_still_tail(A)
         t0 = time.time()
         rgb, state, act, ok = replay(env, spec, init[i], A)
         row = {"demo": i, "steps": len(act), "success_any": bool(ok.any()), "kept": bool(ok[-1])}

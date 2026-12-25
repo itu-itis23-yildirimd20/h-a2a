@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import numpy as np
-from task_sim import ROOT, SPECS, action_dict, action_matrix, fingers_open, load_traj, make_env, observe, state_file
+from task_sim import ROOT, SPECS, action_dict, action_matrix, fingers_open, load_traj, make_env, observe, state_file, trim_still_tail
 
 OUT = ROOT / "eval_outputs" / "state_study"
 H, NOBS, T = 8, 8, 16
@@ -68,6 +68,7 @@ def collect(task, gripper):
     for i in range(*spec.demos):
         A = action_matrix(actions[i])
         A[:, :2] = command_targets(A[:, :2], gripper)
+        A = trim_still_tail(A)
 
         def act(q, o, t, A=A):
             return A[min(t, len(A) - 1)] if t < len(A) + 10 else None

@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "h_a2a"))
 
 from state_study import H, NOBS, T, window_rows  # noqa: E402
-from task_sim import ARM, JOINTS, SPECS, action_dict, action_matrix, sample_states  # noqa: E402
+from task_sim import ARM, JOINTS, SPECS, action_dict, action_matrix, pose_features, sample_states, trim_still_tail  # noqa: E402
 
 from roboverse_learn.il.policies.h_a2a.labels import window_positions  # noqa: E402
 
@@ -59,3 +59,25 @@ def test_every_task_has_separate_training_dev_and_test_states():
             spans = [s.demos, s.dev_demos, s.test_demos]
             used = [i for lo, hi in spans for i in range(lo, hi)]
             assert len(used) == len(set(used))
+
+
+def test_only_the_motionless_end_of_a_demonstration_is_cut():
+    move = np.linspace(0, 1, 11)[:, None] * np.ones(9)
+    padded = np.concatenate([move[:5], move[4:5], move[4:5], move[5:], np.repeat(move[-1:], 40, axis=0)])
+    np.testing.assert_array_equal(trim_still_tail(padded), padded[:13])  # the pause in the middle stays
+    np.testing.assert_array_equal(trim_still_tail(move), move)
+    assert len(trim_still_tail(np.ones((20, 9)))) == 1
+    release = np.repeat(move[-1:], 6, axis=0)
+    release[:3, :2] = 0.0  # only the fingers move
+    assert len(trim_still_tail(release)) == 4
+
+
+def test_pose_features_do_not_depend_on_the_quaternion_sign_or_a_quarter_turn_of_a_cube():
+    def pose(yaw, sign=1.0):
+        return np.r_[0.1, 0.2, 0.3, sign * np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])]
+
+    np.testing.assert_allclose(pose_features(pose(0.4), False), pose_features(pose(0.4, -1.0), False))
+    assert pose_features(pose(0.4), False).shape == (7,)
+    a, b, c = (pose_features(pose(y), True) for y in (0.4, 0.4 + np.pi / 2, 0.8))
+    np.testing.assert_allclose(a[7:], b[7:], atol=1e-12)
+    assert not np.allclose(a[7:], c[7:])
