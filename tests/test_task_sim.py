@@ -81,3 +81,14 @@ def test_pose_features_do_not_depend_on_the_quaternion_sign_or_a_quarter_turn_of
     a, b, c = (pose_features(pose(y), True) for y in (0.4, 0.4 + np.pi / 2, 0.8))
     np.testing.assert_allclose(a[7:], b[7:], atol=1e-12)
     assert not np.allclose(a[7:], c[7:])
+
+
+def test_the_state_study_reaches_the_flow_through_a_nonlinear_object_encoder():
+    """With a linear path the flow condition of two poses would average to that of the pose in between."""
+    torch = pytest.importorskip("torch")
+    from state_study import make_policy, width_overrides
+
+    policy, _ = make_policy("a2a", 14, width_overrides(32))
+    obs = {"objects": torch.stack([torch.zeros(14), torch.ones(14), 2 * torch.ones(14)]), "agent_pos": torch.zeros(3, 9)}
+    a, mid, b = policy.obs_encoder(obs)
+    assert a.shape == (265,) and not torch.allclose((a + b) / 2, mid, atol=1e-3)

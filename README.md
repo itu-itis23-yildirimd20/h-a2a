@@ -207,7 +207,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 99 passed
+python -m pytest tests -q                         # 100 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):

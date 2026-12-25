@@ -184,12 +184,17 @@ class DefaultRunner(BaseRunner):
             self.ema_model.set_normalizer(normalizer)
 
         # configure lr scheduler
+        # an epoch stops after max_train_steps batches: count the steps that are taken, so that the cosine reaches its end
+        # (the released code counted the whole loader; the Pick-Place Bowl runs have fewer batches than the limit)
+        steps_per_epoch = len(train_dataloader)
+        if cfg.train_config.training_params.max_train_steps is not None:
+            steps_per_epoch = min(steps_per_epoch, cfg.train_config.training_params.max_train_steps)
         lr_scheduler = get_scheduler(
             cfg.train_config.training_params.lr_scheduler,
             optimizer=self.optimizer,
             num_warmup_steps=cfg.train_config.training_params.lr_warmup_steps,
             num_training_steps=(
-                len(train_dataloader) * cfg.train_config.training_params.num_epochs
+                steps_per_epoch * cfg.train_config.training_params.num_epochs
             )
             // cfg.train_config.training_params.gradient_accumulate_every,
             # pytorch assumes stepping LRScheduler every epoch

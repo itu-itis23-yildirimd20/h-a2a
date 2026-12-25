@@ -114,7 +114,8 @@ def make_policy(name, n_obj, overrides=()):
     with initialize_config_dir(config_dir=str(ROOT / "roboverse_learn/il/configs"), version_base=None):
         cfg = compose(
             config_name="default_runner",
-            overrides=[f"policy_config={name}", "~shape_meta.obs.head_cam", f"+shape_meta.obs.objects={{shape:[{n_obj}],type:low_dim}}", *overrides],
+            overrides=[f"policy_config={name}", "~shape_meta.obs.head_cam", f"+shape_meta.obs.objects={{shape:[{n_obj}],type:low_dim}}",
+                       "policy_config.obs_encoder._target_=roboverse_learn.il.policies.h_a2a.object_encoder.ObjectObsEncoder", *overrides],
         )
     return hydra.utils.instantiate(cfg.policy_config), cfg
 
