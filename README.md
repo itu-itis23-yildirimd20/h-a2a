@@ -21,11 +21,53 @@ predicts k ∈ {0,…,8}: 0 = no switch in the chunk, k = the chunk step of the 
 once, fully, at k. Switch windows are sampled ρ = 4 times more often in training, and the decision threshold
 ρ/(1+ρ) = 0.8 undoes the prior shift this causes.
 
-## Status (2026-12-23)
+## Read this first: the gripper commands in the LIBERO data (2026-12-26)
+
+In RoboVerse's LIBERO files the finger "target" of step t is the finger **position measured at step t + 1** (0.0 mm apart).
+The operator's open / close command is lost. Executing or imitating these targets presses more weakly on the object (median
+0.56 N instead of 0.81 N on Pick-Place Bowl) and grasps slip more often.
+
+| demonstrations replayed open-loop, goal reached | as recorded | closed iff < 0.02 | recovered from finger motion |
+| --- | --- | --- | --- |
+| Pick-Place Bowl | 41/50 | 50/50 | 50/50 |
+| Stove + Pan (turn on the stove, put the pan on it) | 4/50 | 35/50 | 36/50 |
+| Stack Cube (files already store commands) | 100/100 | – | – |
+
+All Bowl results below were trained on the recorded targets. 132 of A2A's 136 failures there are `grasp_miss` or `transport`;
+for A2A-Th, which always executes a full close, it is 9 of 12. So part of what we read as a weakness of A2A's continuity
+prior may be a property of the data. **Whether A2A still fails on Bowl with recovered commands is the next experiment;
+until it is done, do not describe the Bowl gap as a property of the method.**
+
+- `roboverse_learn/il/policies/h_a2a/gripper_commands.py` recovers the commands (`--gripper motion`, the default of the new scripts).
+- `python scripts/h_a2a/replay_gripper.py --task bowl` reproduces the table row by row.
+
+## Second stage: three tasks with recovered commands
+
+Tasks: `bowl`, `stack_cube`, `stove_pan` (two grasps and two releases; it replaces Open Drawer, where only 18% of the
+demonstrations contain a gripper event). Everything runs from one Colab notebook, `notebooks/h_a2a_colab.ipynb`, or directly:
+
+```bash
+uv pip install -r requirements-colab.txt     # after torch 2.7.1 / torchvision 0.22.1
+python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_v2b --seeds 0 1 2 3 4 --store <folder> --preflight
+python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_v2b --seeds 0 1 2 3 4 --store <folder>
+```
+
+It collects the data, trains (30 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
+every finished piece to `<folder>`; running it again continues. A2A checkpoints are also evaluated with thresholded fingers (A2A-Th).
+Choices are made on the `dev` states only (`--split dev`), final numbers come from the `test` states.
+
+| file | what |
+| --- | --- |
+| `scripts/h_a2a/task_sim.py` | the three tasks: demonstrations, dev / test states, simulator |
+| `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
+| `scripts/h_a2a/state_study.py` | the same policies on object poses instead of images: minutes per run on a CPU, for choosing what to train |
+| `policies/h_a2a/h_a2a_v3_policy.py` | H-A2A v3: v2b + late-switch training examples + event head that sees the arm plan |
+
+## Status of the first stage (2026-12-23)
 
 | Stage | State | Numbers |
 | --- | --- | --- |
-| Method code (labels, oversampling, H-A2A policy, variants) | done | `tests/` (68 tests with the evaluation tests) |
+| Method code (labels, oversampling, H-A2A policy, variants) | done | `tests/` |
 | Environment on WSL2 + RTX 4050 6 GB | done | MuJoCo 3.5.0, dm-control 1.0.37, fp16 |
 | Pick-Place Bowl data | done | 50 demos → 39 replay → 34 release; 87.8% of windows have no switch (proposal: 88%) |
 | Smoke test (train → checkpoint → sim rollouts) | passed | A2A and H-A2A, ~15 ms per policy call |
@@ -33,8 +75,6 @@ once, fully, at k. Switch windows are sampled ρ = 4 times more often in trainin
 | Evaluation code (held-out states, offline diagnostic, release-aware rollouts, A2A-Th, results table + permutation test) | done | `eval_check.sh` passed; 3 parallel runs = 2.7× faster |
 | **Tier 2 Pick-Place Bowl: h_a2a_rho1, h_a2a_fullhist, a2a_bce, a2a_os (seeds 0, 1) + evaluation** | **done** | results below, `docs/h_a2a/eval_tier2_bowl/` |
 | **Tier 1 evaluation, Pick-Place Bowl** | **done** | 20 runs, 1,750 episodes, ~3.5 h with `JOBS=3`; results below and in `docs/h_a2a/eval_tier1_bowl/` |
-| Stack Cube, Open Drawer data | not started | |
-| Tier 2 | not started | |
 
 ### Tier 1 Pick-Place Bowl results (2026-12-19)
 
@@ -129,7 +169,8 @@ Full table: `docs/h_a2a/v2_final/results.md`.
 | A2A-Th | 0.93, 0.98, 0.97, 1.00, 1.00 | 0.976 ± 0.029 | 0.008 (A2A-Th better, +0.28) |
 
 - Validation predicted the test well (seed 0: 0.70 on validation, 0.67 on test).
-- v2b fixes the memorisation: from 0.24 to 0.69, as good as A2A and with a third of its seed-to-seed spread; 2.50
+- v2b reduces the memorisation: from 0.24 to 0.69. No significant difference to A2A (p = 0.73, five seeds, which does
+  not show that they are equal), with a third of its seed-to-seed spread; 2.50
   gripper switches per episode (A2A 3.43). It does not reach thresholded A2A.
 - Failures (500 episodes): grasp_miss 72, release 35, transport 27, no_close 20.
 
@@ -163,7 +204,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 53 passed
+python -m pytest tests -q                         # 90 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):
@@ -249,44 +290,6 @@ mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/ev
   per method mean ± std over seeds, failure counts, gripper switches, and the exact permutation test (252 splits;
   the smallest possible one-sided p is 1/252 = 0.004).
 
-## Stack Cube: how to do it (Tier 1, not started)
-
-Written so that anyone (or their Claude) can run it from this README. Read "Conventions that must not change" first.
-
-**Wait for one thing before training:** the H-A2A diagnosis of 2026-12-19 (`diagnose_bowl_today.sh`, Remaining work 2).
-If it finds a bug in the event head or its labels, it must be fixed before any Stack training. Data collection can start now.
-
-**Task.** `maniskill.stack_cube` (`roboverse_pack/tasks/maniskill/stack_cube.py`): put the red `cube` on the blue `base`;
-the checker is the cube inside a ±2 cm box relative to the base. 1,000 generated demonstrations,
-`roboverse_data/trajs/maniskill/stack_cube/v2/franka_v2.pkl.gz` (downloaded from Hugging Face on first use).
-The gripper closes once and is binary (no ramp, no release in the demonstrations); the proposal expects about 97% of
-windows without a switch.
-
-**Data (proposal: train on trajectories 0–99, test on 900–999).**
-1. Copy `scripts/h_a2a/collect_bowl.sh` to `collect_stack.sh`: task `maniskill.stack_cube`, `--cust_name=h_a2a`,
-   MuJoCo as for the bowl. `collect_demo.py` replays every trajectory of its split (`--split train` = first 90%,
-   0–899), so stop early: `--num_demo_success 100` (the pilot replayed all of 0–99), then check that the saved demos
-   are exactly 0–99.
-2. Keep demos whose commanded finger closes (`select_demos.py` checks close then release for the bowl: for Stack,
-   require the close only), build the zarr with `data2zarr_dp.py --include_demos`, then `zarr_stats.py`
-   (expect ~97% no-switch windows).
-3. Test states: trajectories 900–999 of the same file (the pilot replays 97 of them). Check that `get_traj` reads
-   the `.pkl.gz` file and that `evaluate.py --episodes 900:1000` (or `--split test` in collection) selects them.
-
-**Training.** Copy `train_tier1_bowl.sh` to `train_tier1_stack.sh`: same `policy_config` (`a2a`, `h_a2a`),
-`train_config=laptop_6gb`, 30 epochs, at most 250 optimizer steps per epoch (= 7,500 steps), `eval_enable=False`,
-output `il_outputs/tier1/stack/<policy>/seed<k>/`. Tier 1 = seed 0 for A2A and H-A2A (~2.2 h each on an RTX 4050);
-criterion (b) also needs seeds 1 and 2. **All Stack runs of a seed on the same GPU type** (proposal rule); run a
-40-micro-batch preflight first, as the bowl script does.
-
-**Evaluation.** `evaluate.py` is Bowl-specific (task name, `akita_black_bowl`/`plate`, release-aware success, lift
-height, failure types). Make a Stack version next to it (objects `cube`/`base`, success = the task checker, failure
-types approach / grasp / transport) without changing what the Bowl results used. Same as Bowl: final epoch, no
-checkpoint selection, A2A-Th on every A2A checkpoint, A2A also on the first 50 states of the file.
-Criterion (b) metrics, open-loop on the 97 replayed trajectories 900–999: switch-time error (a predicted close
-within the 12 steps before the demonstrated close counts as on time, otherwise the distance to it), false-switch
-rate, share of intermediate finger targets (0.005–0.035) in switch chunks; closed-loop: gripper-related failures.
-
 ## What is in this repo
 
 | Path | What |
@@ -306,25 +309,8 @@ rate, share of intermediate finger targets (0.005–0.035) in switch chunks; clo
 
 ## Remaining work (in order)
 
-1. **Bowl analysis** from the saved per-step logs (`eval_outputs/tier1/bowl/*/seed*/*/episodes/*.npz`, not in git):
-   Wilson intervals and bootstrap, premature closes, arm jerk and SPARC up to the first close, switch-timing
-   histograms; latency of A2A vs H-A2A measured alone.
-2. **H-A2A diagnosis:** check the event labels against the policy's chunk alignment once more, the head's
-   p(no switch) on switch windows, and a threshold sweep offline. Exploratory (labelled post hoc, not the primary
-   test): H-A2A rollouts with threshold 0.5, no retraining.
-3. Stack Cube next (Tier 1), then criterion (b) needs Stack seeds 2–3.
-4. **Stack Cube** (train trajectories 0–99, test 900–999) and **Open Drawer** (45 demos) data, with the same
-   collection → selection → zarr → `zarr_stats.py` steps (Stack: proposal expects 97% no-switch windows);
-   Tier 1 Stack Cube: A2A and H-A2A, seed 0.
-5. **Tier 2**, in the proposal's order as compute allows: Stack seeds 1–2; Bowl `a2a_os`, `a2a_bce`, A2A-Noise,
-   A2A-Mask and RQ3 ablations (`h_a2a_rho1`, `h_a2a_fullhist`) at 2 seeds; evaluation-only RQ4 (initial-pose
-   perturbation ±0.04/0.08/0.16 rad, forced release), one-step sampling, event-triggered replanning; sensitivity
-   (`h_a2a_rho8`, `h_a2a_lambda05`, `h_a2a_lambda20`); Open Drawer and RQ4(b). A2A-Th is `evaluate.py
-   --gripper_threshold`. Upstream already has an A2A-Noise policy (`policies/a2a/a2a_noise_policy.py`,
-   `policy_config/a2a_noise.yaml`): check its noise against the proposal before using it. Not yet written: A2A-Mask,
-   RQ4 perturbation code.
-6. **Analysis and report:** results table with per-seed numbers, failure taxonomy figure, switch-timing histograms,
-   latency table, an answer to each success criterion (a)/(b)/(c) of the proposal; report notes from the paper check
-   are in `CLAUDE.md`.
-7. Update the proposal's compute paragraph: local RTX 4050 (6 GB), ~1.07 s per optimizer step with 8 × 4
-   accumulation, ~72 min per Bowl run (was: Colab T4 estimates).
+1. Stack Cube on Colab (checks the notebook on a real GPU and shows whether A2A leaves room for improvement there).
+2. Bowl with recovered commands: does A2A still fail? Same methods and seeds as Stack Cube.
+3. Stove + Pan.
+4. Analysis: success per seed with intervals, exact permutation tests, failure types, switch timing, latency measured alone.
+5. Report (IEEE, English), slides, video.

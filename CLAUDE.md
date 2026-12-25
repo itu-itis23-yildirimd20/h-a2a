@@ -43,7 +43,7 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - `tee logs/x.log` needs `logs/` to exist first: `mkdir -p logs && ...`.
 - Speed: ~1.07 s per optimizer step (8 × 4), ~72 min per Bowl run; one 300-step evaluation episode ~50 s (not yet
   profiled). Batch 32 at once needs ~11.5 GB and spills to shared memory (5–6× slower).
-- Tests: `python -m pytest tests -q` → 53 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
+- Tests: `python -m pytest tests -q` → 90 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
 - Git: `.gitattributes` forces LF; 94 upstream files under `roboverse_pack/tasks/` are CRLF in the index, leave them.
   Defne runs git from Git Bash on Windows; from WSL run `git config core.filemode false` first. Push credentials live
   on the Windows side. Data, checkpoints and logs are git-ignored (`roboverse_demo/`, `data_policy/`, `il_outputs/`,
@@ -51,7 +51,17 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - Never edit training code (policy, runner, configs) while a training queue runs: queued runs import the code on disk
   when they start. Add new files instead.
 
-## State on 2026-12-13
+## State on 2026-12-26 (read before anything below)
+
+- The LIBERO files store measured finger positions as finger targets, so the open / close command is lost (README, "Read this
+  first"). First-stage Bowl results were trained on these targets. Do not explain the Bowl gap by the continuity prior
+  until the Bowl runs with `--gripper motion` are done.
+- New work uses `task_sim.py`, `collect_task.py`, `evaluate_task.py`, `run_task.py` and the Colab notebook for `bowl`,
+  `stack_cube`, `stove_pan`. The first-stage scripts stay as they are, so their results remain reproducible.
+- Choose on `--split dev`, report `--split test` once.
+- Work on a branch; `main` changes only after the team agrees.
+
+## First-stage log (from 2026-12-13)
 
 - Pick-Place Bowl zarr: `data_policy/libero_90.kitchen_scene1_put_the_black_bowl_on_the_plateFrankaL0_obs:joint_pos_act:joint_pos_34.zarr`
   (34 releasing demos of 39 replays; `logs/bowl_release_demos.txt`; demo 3 is the re-grasp).
@@ -70,8 +80,6 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - 2026-12-19/20: H-A2A diagnosis (no bug; event head memorises the demo trajectories; copycat and threshold ruled
   out; latency +43%) and Tier 2 Bowl (rho1 0.54, fullhist 0.335, a2a_bce 0.78, a2a_os 0.645, a2a_os_th 0.985;
   seeds 0-1). Scripts: train_tier2_bowl.sh, eval_tier2_bowl.sh (POLICIES/SEEDS env select runs).
-- Next: rest of Tier 2 Bowl (A2A-Noise eps 0.02 without OT, A2A-Mask: not configured yet; sensitivity lambda 0.5/2,
-  rho 8, seed 0), Stack Cube (Tier 1), analysis and report.
 
 ## Notes from checking the papers (for the report)
 
@@ -88,4 +96,4 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
   states: v2b (rho1 + head dropout 0.3 + label smoothing 1) 0.70 wins; v2a/v2c (stop-grad) 0.00, never release.
   Next: WINNER=h_a2a_v2b bash scripts/h_a2a/v2_final.sh; then push v2 files + docs/h_a2a/v2_select.
 - 2026-12-23: v2b final, 100 test states, seeds 0-4: 0.692 +- 0.063 (H-A2A 0.244, p 0.008; A2A 0.728, p 0.73;
-  A2A-Th 0.976, p 0.008). Bowl experiments done. Next: Stack Cube (teammates), analysis metrics, latency, report.
+  A2A-Th 0.976, p 0.008). First-stage Bowl experiments done.

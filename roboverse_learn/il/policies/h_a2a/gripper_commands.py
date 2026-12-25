@@ -2,10 +2,11 @@
 Recover binary gripper commands from demonstrations that recorded finger POSITIONS.
 
 Why this exists. In the RoboVerse files converted from LIBERO, the finger "target" of step t is the finger position
-measured at step t + 1 (the difference is 0.0 mm while an object is held). A position target equal to the contact
-position makes the position controller press with almost no force, so replayed and learned grasps slip. Replaying the
-50 Pick-Place Bowl demonstrations in MuJoCo succeeds 41/50 times with the recorded targets and 50/50 times with the
-binary commands recovered here (scripts/h_a2a/replay_gripper.py).
+measured at step t + 1 (the difference is 0.0 mm while an object is held): the open / close command that the operator
+gave is lost. A finger position controller presses in proportion to the distance between target and contact, so these
+targets grip more weakly than a close command (Pick-Place Bowl: median 0.56 N instead of 0.81 N) and grasps slip more
+often. Replaying the 50 Pick-Place Bowl demonstrations in MuJoCo reaches the goal 41/50 times with the recorded targets
+and 50/50 times with the commands recovered here (scripts/h_a2a/replay_gripper.py).
 
 Two ways to recover the command b_t (1 = close):
 
