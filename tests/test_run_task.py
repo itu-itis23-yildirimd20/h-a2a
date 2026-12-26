@@ -83,5 +83,7 @@ def test_plans_run_every_part_seed_by_seed(queue):
     assert [d for d, _, _, _ in trained[:4]] == ["h_a2a_bowl_recorded_common_motion"] * 2 + ["h_a2a_bowl_motion_common_recorded"] * 2
     assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 3
     go("--plan", "stove_pan", "--seeds", "0")
-    assert trained[8:] == [("stove_pan_motion", "90", "a2a", "0"), ("stove_pan_motion", "90", "h_a2a_v2b", "0")]
-    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_recorded_common", "bowl_motion_common", "stove_pan_90ep"}
+    assert trained[8:] == [("stove_pan_motion", "30", "a2a", "0"), ("stove_pan_motion", "30", "h_a2a_v2b", "0")]
+    go("--plan", "stack_cube", "--seeds", "0", "--methods", "a2a")
+    assert trained[10:] == [("stack_cube_300_motion", "90", "a2a", "0")]
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_recorded_common", "bowl_motion_common", "stove_pan", "stack_cube_300_90ep"}

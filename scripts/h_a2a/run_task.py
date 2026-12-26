@@ -40,12 +40,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 
 # The experiments of the report, one plan per team member. Bowl compares the two versions of the gripper commands on the same
-# demonstrations; the other two compare the methods on correct commands and train longer, see README.
+# demonstrations; the other two compare the methods on correct commands. Stack Cube has six times the data and trains longer, see README.
 METHODS = ["a2a", "h_a2a_v2b"]
 PLANS = {
     "bowl": [{"task": "bowl", "gripper": "recorded", "common": "motion"}, {"task": "bowl", "gripper": "motion", "common": "recorded"}],
     "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
-    "stove_pan": [{"task": "stove_pan", "epochs": 90}],
+    "stove_pan": [{"task": "stove_pan"}],
 }
 
 

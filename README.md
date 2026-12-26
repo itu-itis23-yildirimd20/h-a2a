@@ -63,8 +63,15 @@ results folder, e.g. `bowl_recorded_common` and `bowl_motion_common`.
 
 The plans (`PLANS` in `run_task.py`) train A2A and H-A2A v2b on five seeds. Bowl runs both versions of the commands on the same
 demonstrations. Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study,
-A2A, success on new starts, one seed each: 99 demonstrations 0.17, 300 demonstrations 0.40, 300 demonstrations with three times
-the steps 0.87. The released setting (30 epochs of at most 250 steps) is too short for this task.
+A2A, success on new starts, one seed each:
+
+| Stack Cube | 7,500 steps (30 epochs) | 22,500 steps (90 epochs) |
+| --- | --- | --- |
+| 99 demonstrations | 0.17 | 0.16 |
+| 300 demonstrations | 0.40 | 0.87 |
+
+Stove + Pan gains nothing from the longer training with A2A (0.88 and 0.87) and stays at 30 epochs like Bowl; H-A2A v2b goes from 0.60
+to 0.70 there, so check it at 90 epochs before calling a gap final.
 
 A run collects the data, trains (30 or 90 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
 every finished piece to `<folder>`; running it again continues. A2A checkpoints are also evaluated with thresholded fingers (A2A-Th).
