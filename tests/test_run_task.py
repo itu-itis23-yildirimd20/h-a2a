@@ -133,8 +133,8 @@ HANDS = [f"h_a2a_v5_{x}" for x in ("full", "flow", "flow_th", "flow_motion")]
 @pytest.mark.parametrize("overlap", [[], ["--overlap"]])
 def test_one_training_per_task_without_commands(queue, overlap):
     go, trained, evaluated, _ = queue
-    data = ["h_a2a_bowl_recorded_common_motionlabels_motion", "stove_pan_firm_motion_lost", "stack_cube_near_motion_lost"]
-    names = ["bowl_recorded_common_motionlabels", "stove_pan_firm_lost", "stack_cube_near_lost"]
+    data = ["stack_cube_near_motion_lost", "stove_pan_firm_motion_lost"]
+    names = ["stack_cube_near_lost", "stove_pan_firm_lost"]
     go("--plan", "lost_commands", "--split", "dev", *overlap)  # asked for: all methods, seeds 0 to 4
     assert trained == [(d, "30", "h_a2a_v5", "0") for d in data]
     assert [(d, e.split()[0]) for d, e, _ in evaluated] == [(d, h) for d in names for h in HANDS]
@@ -142,7 +142,7 @@ def test_one_training_per_task_without_commands(queue, overlap):
     evaluated.clear()
     go("--plan", "lost_commands", "--split", "dev", "--alone", "hand", *overlap)  # tried first, with the same trainings
     assert [(d, e.split()[0], e.endswith("hand alone")) for d, e, _ in evaluated] == [(d, h, alone) for d in names for alone in (True, False) for h in HANDS]
-    assert len(trained) == 3
+    assert len(trained) == 2
 
 
 def test_overlap_trains_while_the_last_training_is_tried_out(queue, monkeypatch):

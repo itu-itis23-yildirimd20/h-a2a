@@ -66,11 +66,11 @@ PLANS = {
     "stove_pan": [{"task": "stove_pan_firm"}],
     "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
     "stack_cube_lost": [{"task": "stack_cube_300", "epochs": 90, "lost": True, "methods": ["h_a2a_v5"], "seeds": [0, 1, 2]}],
-    # one training per task without gripper commands, to see whether H-A2A is ahead with cameras too
+    # one training without gripper commands on each task that has no such result with cameras yet, to see whether H-A2A is ahead there too.
+    # Stack Cube first: whether the arm finds the cubes in the smaller area is the bigger open question. Bowl has its result.
     "lost_commands": [
-        {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels", **CHECK},
-        {"task": "stove_pan_firm", "lost": True, **CHECK},
         {"task": "stack_cube_near", "lost": True, **CHECK},
+        {"task": "stove_pan_firm", "lost": True, **CHECK},
     ],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
