@@ -1,5 +1,8 @@
 # H-A2A — notes for Claude Code
 
+**This branch is a PROPOSAL, NOT APPROVED (2026-12-26).** The plan in force is on `berker/gripper-commands-and-new-tasks`. Do not merge or
+bring anything from here to the notebook's branch before Berker agrees, and do not describe these changes as decided.
+
 Start with `README.md` (status, results so far, setup, remaining work). This file adds what an assistant needs to
 work safely in this repo. Code, comments and commit messages in English. The team writes to you in Turkish: answer in
 casual Turkish, give complete runnable results, and fix everything you can see in one pass rather than one error at a

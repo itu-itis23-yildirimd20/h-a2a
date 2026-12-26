@@ -1,5 +1,10 @@
 # H-A2A: Event-Timed Gripper Prediction for Action-to-Action Flow Matching
 
+> **PROPOSAL, NOT APPROVED (2026-12-26).** This branch is a draft of possible changes to the main training: gripper labels
+> read from the finger motion, data without gripper commands (`--lost`) and extra measurements. The team has not agreed to
+> them. The plan in force, and the code that the Colab notebook runs, is on `berker/gripper-commands-and-new-tasks`:
+> there H-A2A v5 learns open / closed from the 0.02 m rule. Read every sentence below about these points as a proposal.
+
 YZV406E Robotics (ITU, fall 2026) group project. Proposal: [`docs/h_a2a/proposal.pdf`](docs/h_a2a/proposal.pdf)
 ("When to Switch? Event-Timed Gripper Prediction for Action-to-Action Flow Matching Policies").
 
