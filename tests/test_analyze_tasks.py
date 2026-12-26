@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "h_a2a"))
 
-from analyze_tasks import by_start, compare, interval, load, mcnemar, parts, report, sign_flip_test, trained  # noqa: E402
+from analyze_tasks import by_start, compare, interval, load, mcnemar, parts, report, sign_flip_test, trained, trainings  # noqa: E402
 
 
 def rows(successes, n=100):
@@ -115,3 +115,28 @@ def test_single_trainings_are_compared_start_by_start(tmp_path):
     write(tmp_path, "stove_pan_firm", "a2a", 0, 5, "dev")  # an experiment without H-A2A has no line
     only_whole = by_start(load([tmp_path], "dev"), {})
     assert "hand alone" not in only_whole and "stove_pan_firm" not in only_whole and " ".join(whole) in " ".join(only_whole.split())
+
+
+def test_trainings_that_do_not_belong_together_are_named(tmp_path):
+    def card(data, method, seed, **change):
+        f = tmp_path / "runs" / data / method / f"seed{seed}" / "card.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        settings = {"train_config.training_params.seed": seed, "train_config.optimizer.lr": change.pop("lr", 1e-4)}
+        base = {"code": "abc", "gpu": "A100", "used_again_from": None, "data_sha256": data, "episodes": 2, "demonstrations": [0, 1], "settings": settings}
+        f.write_text(json.dumps(base | change))
+
+    assert trainings([tmp_path]) == ""  # folders from before the cards
+    for data in ("pan", "pan_lost", "bowl_motion_common", "bowl_recorded_common"):
+        for seed in (0, 1):
+            card(data, "h_a2a_v5", seed)
+    card("pan", "h_a2a_v5", 0, used_again_from="old", gpu="L4")
+    text = trainings([tmp_path])
+    assert "| pan | 2 | h_a2a_v5 | 0 1 | 1 | abc | A100, L4 |" in text and "only the seed differs" in text and "!!" not in text
+    card("pan", "h_a2a_v5", 1, lr=2e-4)
+    card("pan_lost", "h_a2a_v5", 1, data_sha256="other")
+    for seed in (0, 1):
+        card("bowl_recorded_common", "h_a2a_v5", seed, demonstrations=[0, 2])
+    text = trainings([tmp_path])
+    for wrong in ("pan h_a2a_v5: the trainings have different settings", "pan_lost: not all trainings used the same data", "bowl_motion_common and bowl_recorded_common: not the same demonstrations"):
+        assert f"!! {wrong}" in text
+    assert text.count("!!") == 3

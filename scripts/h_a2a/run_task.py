@@ -2,7 +2,7 @@
 Train and evaluate a list of methods and seeds on one task, resumable. Made for Colab: every finished piece is copied to a
 results folder (Google Drive), and a restarted session continues where the last one stopped.
 
-    python scripts/h_a2a/run_task.py --plan stove_pan --store /content/drive/MyDrive/h-a2a
+    python scripts/h_a2a/run_task.py --plan stove_pan --store /content/drive/MyDrive/h-a2a/main_training --reuse /content/drive/MyDrive/h-a2a
     python scripts/h_a2a/run_task.py --plan stove_pan --methods h_a2a_v5 --seeds 0 1 --split dev --store /content/drive/MyDrive/h-a2a
     python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 --seeds 0 --split dev --store /content/drive/MyDrive/h-a2a
 
@@ -16,7 +16,7 @@ network ("h_a2a_v5_full", the method, and its ablations "h_a2a_v5_scene" and "h_
 ("h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion").
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
-    <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only), training log, GPU type
+    <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only), training log, card.json: code version, data, settings, GPU
     <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs),
                                                   videos/ (every tenth episode of seed 0)
     <store>/eval/<data>/<method>/seed<k>/<split>_hand/, <split>_arm/   the same with --alone: the policy moves only the fingers, or only
@@ -27,8 +27,11 @@ file has none). Other versions get their own name: "bowl_lost" has the same imag
 are finger positions, as in RoboVerse's LIBERO files (collect_task.py --lost). "bowl_recorded" for --gripper recorded, where the robot also
 executes these positions, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train on the demonstrations
 that reach the goal either way. "stove_pan_firm_moved4" adds 4 episodes per demonstration with new object positions (demo_augment.py). Runs
-with another training length get a suffix, e.g. "stack_cube_300_90ep". A plan can add its own suffix: "bowl_recorded_common_motionlabels"
-keeps these trainings apart from earlier ones, in which H-A2A v5 learned its commands from the 0.02 m rule.
+with another training length get a suffix, e.g. "stack_cube_300_90ep".
+
+A finished training is only used if it is the one that would be made now: same settings, same data, same open / closed labels (recipe.py). In
+<store> anything else stops the run. --reuse names an earlier results folder: its trainings and their rollouts are copied to <store> if they
+pass, and made again if not.
 
 With --overlap the rollouts of a training run while the next training is on the GPU, and the data of the later parts of a plan are
 collected during the first training. That needs a GPU with room for both (A100).
@@ -49,6 +52,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import recipe
 from task_sim import ROOT, SPECS
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -56,19 +60,19 @@ EPOCHS = 30
 POLL = 20  # seconds between two looks at a running training
 
 # The experiments of the report. Every task runs with right gripper commands, and again on the same demonstrations without them, where the
-# finger targets are finger positions: Bowl on the file as it was released, the other two with their commands removed in the same way. Stove +
-# Pan has fingers that do not let the pan turn, Stack Cube a smaller start area (task_sim.py). A2A itself is not in the list because every v5
-# checkpoint contains it. The first H-A2A (v2b) is trained on Bowl only.
+# finger targets are finger positions. On Bowl these are the two versions of the data that both train on the demonstrations that reach the goal
+# either way; on the other tasks the robot executes the right commands in both. Stove + Pan has fingers that do not let the pan turn, Stack
+# Cube a smaller start area (task_sim.py). A2A itself is not in the list because every v5 checkpoint contains it.
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
-V5 = {"methods": ["h_a2a_v5"]}
-CHECK = {**V5, "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
+NEW = {"methods": ["h_a2a_v5"]}
+WITH_FIRST = {"methods": ["h_a2a_v5", "h_a2a_v2b"], "only_reuse": ["h_a2a_v2b"]}  # the first H-A2A (v2b) has its trainings, no new ones are made
+CHECK = {**NEW, "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
 PLANS = {
-    "bowl": [{"task": "bowl", "common": "recorded"}, {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels", **V5}],
-    # seed 0 of Stack Cube without commands is one of the trainings of "lost_commands"; the person who ran these also runs Stove + Pan
-    "stove_pan": [{"task": "stove_pan_firm", **V5}, {"task": "stove_pan_firm", "lost": True, **V5}, {"task": "stack_cube_near", "lost": True, **V5, "seeds": [0]}],
-    "stack_cube": [{"task": "stack_cube_near", **V5}, {"task": "stack_cube_near", "lost": True, **V5, "seeds": [1, 2, 3, 4]}],
+    "bowl": [{"task": "bowl", "common": "recorded", **WITH_FIRST}, {"task": "bowl", "gripper": "recorded", "common": "motion", **WITH_FIRST}],
+    "stove_pan": [{"task": "stove_pan_firm", **WITH_FIRST}, {"task": "stove_pan_firm", "lost": True, **NEW}],
+    "stack_cube": [{"task": "stack_cube_near", **NEW}, {"task": "stack_cube_near", "lost": True, **NEW}],
     # Stack Cube with its cubes anywhere on the table: no method finds them there, even with six times the data and a longer training
-    "stack_cube_wide": [{"task": "stack_cube_300", "epochs": 90}],
+    "stack_cube_wide": [{"task": "stack_cube_300", "epochs": 90, **NEW}],
     # one training without gripper commands on each task that has no such result with cameras yet, to see whether H-A2A is ahead there too.
     # Stack Cube first: whether the arm finds the cubes in the smaller area is the bigger open question. Bowl has its result.
     "lost_commands": [
@@ -149,6 +153,12 @@ def store_copy(src: pathlib.Path, dst: pathlib.Path):
     os.replace(tmp, dst)
 
 
+def room(folder: pathlib.Path, file: pathlib.Path) -> bool:
+    """Whether the file fits there and leaves 1 GB for checkpoints."""
+    folder.mkdir(parents=True, exist_ok=True)
+    return shutil.disk_usage(folder).free > file.stat().st_size + 1e9
+
+
 def data_name(task, gripper, common=None, moved=0, lost=False) -> str:
     """Folder name of a data version, so that runs on different data never share a checkpoint or an episode file."""
     name = task if gripper == "motion" and not common else f"{task}_{gripper}" + ("_common" if common else "")
@@ -187,7 +197,7 @@ def common_subset(src: pathlib.Path, other: pathlib.Path, dst: pathlib.Path) -> 
     return dst
 
 
-def get_data(task, gripper, store, jobs, moved=0, lost=False) -> pathlib.Path:
+def get_data(task, gripper, store, jobs, moved=0, lost=False, reuse=None) -> pathlib.Path:
     """
     The training data of a task, with `moved` additional episodes per demonstration at new object positions, or with finger positions
     in the place of the gripper commands (lost).
@@ -198,6 +208,12 @@ def get_data(task, gripper, store, jobs, moved=0, lost=False) -> pathlib.Path:
     if zarr.exists():
         return zarr
     zarr.parent.mkdir(exist_ok=True)
+    if reuse and not tar.exists() and (reuse / "data" / tar.name).exists():  # earlier trainings used this file, so the new ones get the same images
+        earlier = reuse / "data" / tar.name
+        if room(tar.parent, earlier):
+            store_copy(earlier, tar)
+        else:
+            tar = earlier
     if tar.exists():
         print(f"== data: unpacking {tar}", flush=True)
         subprocess.run(["tar", "xf", tar, "-C", zarr.parent], check=True)
@@ -209,8 +225,7 @@ def get_data(task, gripper, store, jobs, moved=0, lost=False) -> pathlib.Path:
     print(f"== data: kept {info['kept']} of {info['replayed']} demonstrations, {info['episodes']} episodes, {info['frames']} frames", flush=True)
     local = zarr.with_suffix(".tar")
     subprocess.run(["tar", "cf", local, "-C", zarr.parent, zarr.name, zarr.with_suffix(".json").name], check=True)
-    tar.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(tar.parent).free < local.stat().st_size + 1e9:
+    if not room(tar.parent, local):
         print(f"== data: not copied to {store}, too little space there; a new session has to replay the demonstrations again", flush=True)
     else:
         store_copy(local, tar)
@@ -245,28 +260,84 @@ def train_command(task, zarr, seed, epochs, out, args, extra=()):
     ]
 
 
-def train(task, method, seed, zarr, store, args) -> pathlib.Path:
+def eval_folder(args, name, seed, part=None) -> pathlib.Path:
+    return pathlib.Path("eval") / args.data / name / f"seed{seed}" / (f"{args.split}_{part}" if part else args.split)
+
+
+def same_rollouts(folder: pathlib.Path, task, options, args) -> bool:
+    """Whether finished rollouts are the ones that evaluate() would make: task, start states, length, gripper rule."""
+    if not (folder / "summary.json").exists():
+        return False
+    then, episodes = json.loads((folder / "config.json").read_text()), json.loads((folder / "summary.json").read_text())["episodes"]
+    output = options[options.index("--gripper_output") + 1] if "--gripper_output" in options else None
+    now = {"task": task, "split": args.split, "max_step": SPECS[task].max_step, "settle_steps": 10, "gripper_output": output}
+    now |= {rule: f"--{rule}" in options for rule in ("gripper_threshold", "gripper_motion")}
+    return episodes == args.episodes and all(then.get(k, "False") == str(v) for k, v in now.items())
+
+
+def use_again(task, method, seed, found, now, zarr, args) -> bool:
+    """Take a training and its rollouts over from --reuse, if it is the training that would be made now. found: local copy of its checkpoint."""
+    rel = pathlib.Path("runs") / args.data / method / f"seed{seed}"
+    old, new = args.reuse / rel, args.store / rel
+    store_copy(old / "slim.ckpt", found)
+    if why := recipe.differences(found, now, zarr):
+        print("\n   ".join([f"== {args.data} {method} seed {seed}: the training in {args.reuse} is not used again", *why]), flush=True)
+        return False
+    n = 0
+    for suffix, options, part in rollouts(method, args):
+        folder = eval_folder(args, method + suffix, seed, part)
+        if not part and same_rollouts(args.reuse / folder, task, options, args):
+            files = [f for f in (args.reuse / folder).rglob("*") if f.is_file()]
+            for f in sorted(files, key=lambda f: f.name == "summary.json"):  # summary last: it marks the run as finished
+                store_copy(f, args.store / folder / f.relative_to(args.reuse / folder))
+            n += 1
+    gpu = old / "gpu.txt"
+    keep(found, new, recipe.card(zarr, now, gpu.read_text().strip() if gpu.exists() else "unknown", source=str(old)), old / "train.log")
+    print(f"== {args.data} {method} seed {seed}: used again from {args.reuse}, same data and settings, with the rollouts of {n} policies", flush=True)
+    return True
+
+
+def keep(ckpt: pathlib.Path, folder: pathlib.Path, card: dict, log: pathlib.Path):
+    """Copy a finished training to the results folder, the checkpoint last: it marks the training as finished."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "card.json").write_text(json.dumps(card, indent=2))
+    if log.exists():
+        store_copy(log, folder / "train.log")
+    store_copy(ckpt, folder / "slim.ckpt")
+
+
+def train(task, method, seed, zarr, store, args) -> pathlib.Path | None:
+    """The checkpoint of a training: finished before and still the same training, or made now. None: neither (only_reuse)."""
     rel = pathlib.Path("runs") / args.data / method / f"seed{seed}"
     local, kept = ROOT / "il_outputs" / "multi" / rel / "slim.ckpt", store / rel / "slim.ckpt"
-    if local.exists():
-        return local
-    local.parent.mkdir(parents=True, exist_ok=True)
-    if kept.exists():
-        store_copy(kept, local)
-        return local
     out = local.parent
+    out.mkdir(parents=True, exist_ok=True)
+    command, found = train_command(task, zarr, seed, args.epochs, out, args), out / "found.ckpt"
+    now = recipe.planned(command, method)
+    if kept.exists():
+        os.replace(local, found) if local.exists() else store_copy(kept, found)
+        if why := recipe.differences(found, now, zarr):
+            sys.exit("\n   ".join([f"FAILED: {kept.parent} holds a training that was made in another way. Nothing was changed.", *why]))
+        os.replace(found, local)
+        return local
+    if args.reuse and (args.reuse / rel / "slim.ckpt").exists() and use_again(task, method, seed, found, now, zarr, args):
+        os.replace(found, local)
+        return local
+    if method in args.only_reuse:
+        print(f"== {args.data} {method} seed {seed}: no earlier training, left out", flush=True)
+        return None
+    if left := [f for suffix, _, part in rollouts(method, args) if (f := store / eval_folder(args, method + suffix, seed, part)).exists()]:
+        sys.exit(f"FAILED: {left[0]} holds rollouts of a training that is no longer there. Move this folder away, then start again.")
     log = out / "train.log"
     t0 = time.time()
     print(f"== train {args.data} {method} seed {seed} ({time.strftime('%H:%M')}), log: {log}", flush=True)
     steps = out / "logs.json.txt"
     steps.unlink(missing_ok=True)  # of a training that was cut off
-    sh(train_command(task, zarr, seed, args.epochs, out, args), log, {"policy_name": method}, watch=Progress(steps, args.epochs))
+    sh(command, log, {"policy_name": method}, watch=Progress(steps, args.epochs))
     full = out / "checkpoints" / f"{args.epochs}.ckpt"
     slim_checkpoint(full, local)
     full.unlink()
-    store_copy(local, kept)
-    store_copy(log, kept.with_name("train.log"))
-    kept.with_name("gpu.txt").write_text(gpu_name() + "\n")
+    keep(local, kept.parent, recipe.card(zarr, now, gpu_name()), log)
     print(f"== trained in {(time.time() - t0) / 60:.0f} min on {gpu_name()}", flush=True)
     return local
 
@@ -323,7 +394,7 @@ def known_starts(task, args) -> list[int]:
 
 def evaluate(task, name, seed, ckpt, options, store, args, part=None):
     """part: None = the whole policy, "hand" or "arm" = only this part of it (hand_or_arm.py)."""
-    rel = pathlib.Path("eval") / args.data / name / f"seed{seed}" / (f"{args.split}_{part}" if part else args.split)
+    rel = eval_folder(args, name, seed, part)
     if (store / rel / "summary.json").exists():
         return
     out = ROOT / "eval_outputs" / "multi" / rel
@@ -375,18 +446,19 @@ def table(store, data, split):
 def runs(args) -> list[argparse.Namespace]:
     """The parts of a plan, or the one run that the options describe."""
     parts = PLANS[args.plan] if args.plan else [{}]
-    out = [argparse.Namespace(**{**vars(args), "tag": None, **part}) for part in parts]
+    out = [argparse.Namespace(**{**vars(args), **part}) for part in parts]
     for a in out:
-        a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "") + (f"_{a.tag}" if a.tag else "")
+        a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
         a.methods, a.seeds = ([x for x in asked if x in planned] for asked, planned in ((args.methods, a.methods), (args.seeds, a.seeds)))
         a.policies = getattr(a, "policies", None)  # None: all that the training holds
+        a.only_reuse = getattr(a, "only_reuse", [])
     return out
 
 
 def training_data(args) -> pathlib.Path:
-    zarr = get_data(args.task, args.gripper, args.store, args.jobs, args.moved, args.lost)
+    zarr = get_data(args.task, args.gripper, args.store, args.jobs, args.moved, args.lost, args.reuse)
     if args.common:
-        zarr = common_subset(zarr, get_data(args.task, args.common, args.store, args.jobs), zarr.with_name(f"h_a2a_{args.data}_{args.common}.zarr"))
+        zarr = common_subset(zarr, get_data(args.task, args.common, args.store, args.jobs, reuse=args.reuse), zarr.with_name(f"h_a2a_{args.data}_{args.common}.zarr"))
     return zarr
 
 
@@ -417,6 +489,7 @@ def main():
     ap.add_argument("--moved", type=int, default=0, help="additional training episodes per demonstration, with new object positions")
     ap.add_argument("--lost", action="store_true", help="finger targets are finger positions instead of gripper commands, as in RoboVerse's LIBERO files")
     ap.add_argument("--store", type=pathlib.Path, required=True)
+    ap.add_argument("--reuse", type=pathlib.Path, help="an earlier results folder: take over its data, and its trainings if they are the same as the planned ones")
     ap.add_argument("--split", choices=["test", "dev", "demos"], default="test", help="demos: the initial states seen in training")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)), help="simulator processes for data and evaluation")
     ap.add_argument("--eval_jobs", type=int)
@@ -436,7 +509,7 @@ def main():
         assert not (a.moved and a.common), "new object positions and shared demonstrations cannot be combined"
     if args.preflight:
         for a in parts[:1] if args.overlap else parts:
-            preflight(a.task, a.methods, training_data(a), a)
+            preflight(a.task, [m for m in a.methods if m not in a.only_reuse], training_data(a), a)
         return
     with ThreadPoolExecutor(1) as side:
         start = side.submit if args.overlap else at_once
@@ -446,8 +519,8 @@ def main():
                 for method in a.methods if seed in a.seeds else []:
                     for x in filter(Future.done, tried):
                         x.result()  # an error in the rollouts stops the run here, not after the last training
-                    ckpt = train(a.task, method, seed, zarr.result(), a.store, a)
-                    tried.append(start(try_out, method, seed, ckpt, a))
+                    if ckpt := train(a.task, method, seed, zarr.result(), a.store, a):
+                        tried.append(start(try_out, method, seed, ckpt, a))
         for x in tried:
             x.result()
     print("\nALL DONE")

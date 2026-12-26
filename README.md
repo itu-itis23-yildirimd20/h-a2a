@@ -1,9 +1,8 @@
 # H-A2A: Event-Timed Gripper Prediction for Action-to-Action Flow Matching
 
-> **PROPOSAL, NOT APPROVED (2026-12-26).** This branch is a draft of possible changes to the main training: gripper labels
-> read from the finger motion, data without gripper commands (`--lost`) and extra measurements. The team has not agreed to
-> them. The plan in force, and the code that the Colab notebook runs, is on `berker/gripper-commands-and-new-tasks`:
-> there H-A2A v5 learns open / closed from the 0.02 m rule. Read every sentence below about these points as a proposal.
+> **Branch of the main training (2026-12-27), not merged.** New against `berker/gripper-commands-and-new-tasks`: H-A2A v5 learns
+> open / closed from the finger motion instead of the 0.02 m rule, every task also runs without gripper commands (`--lost`), and Stack Cube
+> has a smaller start area (`stack_cube_near`).
 
 YZV406E Robotics (ITU, fall 2026) group project. Proposal: [`docs/h_a2a/proposal.pdf`](docs/h_a2a/proposal.pdf)
 ("When to Switch? Event-Timed Gripper Prediction for Action-to-Action Flow Matching Policies").
@@ -105,32 +104,46 @@ Everything runs from one Colab notebook, `notebooks/h_a2a_colab.ipynb`, or direc
 
 ```bash
 uv pip install -r requirements-colab.txt     # after torch 2.7.1 / torchvision 0.22.1
-python scripts/h_a2a/run_task.py --plan stove_pan --alone --store <folder> --preflight     # data, short test, time estimate
-python scripts/h_a2a/run_task.py --plan stove_pan --alone --store <folder>                 # also: bowl, stack_cube, stack_cube_lost
+python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>/main_training --reuse <folder> --preflight   # data, short test, time estimate
+python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>/main_training --reuse <folder>               # also: bowl, stack_cube
 ```
 
-The plans (`PLANS` in `run_task.py`) train H-A2A v5 (below) and v2b. A2A, A2A-Th and A2A-M are evaluated from the v5 checkpoints, which
-contain them: the same arm, with A2A's finger targets as they are, closed iff < 0.02 m, or read by the motion rule.
+The plans (`PLANS` in `run_task.py`) train only H-A2A v5 (below), five times on each version of the data. A2A, A2A-Th and A2A-M are evaluated
+from its checkpoints, which contain them: the same arm, with A2A's finger targets as they are, closed iff < 0.02 m, or read by the motion
+rule. The first H-A2A (v2b) needs trainings of its own. It takes part with the ones it has from earlier runs (Bowl, Stove + Pan).
 
-| plan | results folder | gripper commands | methods, trainings each |
+| plan | results folder | gripper commands | demonstrations |
 | --- | --- | --- | --- |
-| `bowl` | `bowl_motion_common` | recovered from the finger motion | v5 and v2b, 5 |
-| | `bowl_recorded_common_motionlabels` | lost: RoboVerse's file as it is, same 36 demonstrations | v5 and v2b, 5 |
-| `stove_pan` | `stove_pan_firm` | recovered from the finger motion, 42 demonstrations | v5 and v2b, 5 |
-| `stack_cube` | `stack_cube_300_90ep` | as stored, 300 demonstrations | v5 and v2b, 5 |
-| `stack_cube_lost` | `stack_cube_300_lost_90ep` | removed as in the LIBERO files, same demonstrations | v5, 3 |
+| `bowl` | `bowl_motion_common` | recovered from the finger motion | 36 |
+| | `bowl_recorded_common` | lost: RoboVerse's file as it is | the same 36 |
+| `stove_pan` | `stove_pan_firm` | recovered from the finger motion | 42 |
+| | `stove_pan_firm_lost` | lost, as in RoboVerse's file | the same 42 |
+| `stack_cube` | `stack_cube_near` | as stored | 92 |
+| | `stack_cube_near_lost` | removed as in the LIBERO files | the same 92 |
 
 On Bowl the robot also executes the finger positions of the file when the demonstrations are replayed (`--gripper recorded`), and `--common`
 keeps the 36 of 50 demonstrations that both versions replay successfully. `--lost` changes only the two finger targets: the robot executes
-the commands, so images, joints and arm targets stay identical. On Stove + Pan the lost commands do not separate v5 from A2A-Th (0.70 and
-0.76 with object poses), so that version is not trained with images.
+the commands, so images, joints and arm targets stay identical.
+
+**No result of another experiment can end up in these numbers unnoticed.** The main training has a folder of its own. A finished training is
+used only if it is the one that would be made now: `recipe.py` compares all settings, the data and the open / closed labels with what the
+checkpoint itself records. In the folder of the main training anything else stops the run. With `--reuse`, trainings of an earlier folder are
+copied together with their rollouts if they pass, and made again if not. `card.json` next to every checkpoint names the code version, the
+data, the settings and the GPU, and `analyze_tasks.py` says so if trainings of one row differ in more than their seed. Tested on 2026-12-27:
+with right commands, the code of the first camera runs (`c72db02`), of the approved plan (`ee7e039`) and of this branch give the same
+35,093,775 numbers after six training steps, and a rollout is identical at every step. Without commands A2A's part is still the same and only
+the gripper network differs, because its labels changed.
 
 `--moved 4` (`demo_augment.py`) adds four episodes per demonstration at new object
 positions, drawn from the same area as the evaluation starts. No evaluation start is among them: on Stove + Pan the nearest training start is
 at least 0.26 cm away (pan and moka pot together), 0.8 cm in the median and 1.3 cm without the new positions.
 
-Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study, A2A, success on new starts,
-one seed each:
+Stack Cube starts in a smaller area than in RoboVerse. There its cubes lie anywhere in 38 x 58 cm and turned at random. With camera images, 300
+demonstrations and 90 epochs every method solves only 9 to 16 of 100 new starts, but 10 of 15 starts seen in training: the hand comes down
+about 1.5 cm beside the cube, so the gripper cannot be compared. In `stack_cube_near` each cube starts in a box of 5 x 5 cm and unturned, as the
+objects of the LIBERO tasks do. Its training data are the first 100 demonstrations, moved into the boxes and turned back (`demo_augment.py`);
+92 of them still stack the cube. The test starts are new positions in the same boxes. The large area remains as the plan `stack_cube_wide`. Why
+it has 90 epochs: state-based study, A2A, success on new starts, one seed each:
 
 | Stack Cube | 7,500 steps (30 epochs) | 22,500 steps (90 epochs) |
 | --- | --- | --- |
@@ -142,7 +155,7 @@ to 0.70 there, so check it at 90 epochs before calling a gap final.
 
 A run collects the data, trains (30 or 90 epochs × 250 steps of batch 32), evaluates each policy of a checkpoint once on 100 test states
 and copies every finished piece to `<folder>`; running it again continues. The GPU type may change between sessions: A2A, A2A-Th and v5
-share a training, and `gpu.txt` next to every checkpoint says where it was trained.
+share a training, and `card.json` next to every checkpoint says where it was trained.
 The motionless end of a demonstration is cut before training: every Stack Cube file is padded to 248 steps, a median of 117 of
 them after the cube is in place, so almost half of the untrimmed windows show a robot that stands still.
 Choices are made on the `dev` states only (`--split dev`), final numbers come from the `test` states.
@@ -151,6 +164,7 @@ Choices are made on the `dev` states only (`--split dev`), final numbers come fr
 | --- | --- |
 | `scripts/h_a2a/task_sim.py` | the tasks: demonstrations, dev / test states, simulator, finger contacts |
 | `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
+| `scripts/h_a2a/recipe.py` | is a finished training the one that would be made now? |
 | `scripts/h_a2a/analyze_tasks.py` | results tables, intervals and exact tests from one or several results folders |
 | `scripts/h_a2a/failure_modes.py` | what went wrong in the failed rollouts: object tipped before the grasp, not lifted, something else knocked over, not released, misplaced |
 | `scripts/h_a2a/reach_study.py` | does the hand go where the object is? hand at the grasp against the object's start, for demonstrations and rollouts |
@@ -489,7 +503,7 @@ mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/ev
 
 ## Remaining work (in order)
 
-1. Check of v5 with camera images on Colab (two trainings, dev states), one task per person: running.
-2. The main training (`PLANS`, notebook): test states. It reuses the trainings of the check where data and labels are the same.
+1. One training per task without gripper commands on Stack Cube and Stove + Pan with camera images (plan `lost_commands`): running.
+2. The main training (`PLANS`, notebook), one task per person, test states, results in `main_training`.
 3. Analysis: `analyze_tasks.py` (success per seed with intervals, exact tests, hand and arm by themselves), `failure_modes.py`, latency alone.
 4. Report (IEEE, English), slides, video.

@@ -14,6 +14,9 @@ for new ones.
 
     python scripts/h_a2a/analyze_tasks.py --store <folder> --split dev --by_start
 
+The first table lists the trainings behind the numbers, from the card.json that run_task.py writes for each. It says so if the trainings of
+one row differ in anything but their seed, or if the two data versions of a task do not hold the same demonstrations.
+
 The intervals are bootstraps over seeds and over start states. Every run starts from the same states, so one draw of states is used
 for all seeds and both methods of a comparison; policies from the same checkpoints also share the draw of seeds.
 """
@@ -48,6 +51,30 @@ def load(stores, split):
             rows = {r["episode"]: r for r in map(json.loads, open(f))}
             runs[seed] = [rows[k] for k in sorted(rows)]
     return out
+
+
+def trainings(stores) -> str:
+    """Table of the trainings, and whether those that are averaged or compared belong together."""
+    cards, wrong = {}, []
+    for store in stores:
+        for f in sorted(pathlib.Path(store).glob("runs/*/*/seed*/card.json")):
+            cards.setdefault(f.parts[-4], {}).setdefault(f.parts[-3], {})[int(f.parts[-2].removeprefix("seed"))] = json.loads(f.read_text())
+    if not cards:
+        return ""
+    out = ["# Trainings", "", "| Data | Demonstrations | Training | Seeds | Used again | Code | GPU |", "|---|---|---|---|---|---|---|"]
+    for data, methods in cards.items():
+        if len({c["data_sha256"] for m in methods.values() for c in m.values()}) > 1:
+            wrong.append(f"{data}: not all trainings used the same data")
+        for method, by_seed in methods.items():
+            c = [by_seed[s] for s in sorted(by_seed)]
+            if len({json.dumps({k: v for k, v in x["settings"].items() if k != "train_config.training_params.seed"}, sort_keys=True) for x in c}) > 1:
+                wrong.append(f"{data} {method}: the trainings have different settings")
+            texts = (", ".join(sorted({x[k] for x in c})) for k in ("code", "gpu"))
+            out.append(f"| {data} | {c[0]['episodes']} | {method} | {' '.join(map(str, sorted(by_seed)))} | {sum(bool(x['used_again_from']) for x in c)} | {' | '.join(texts)} |")
+        for other in (data + "_lost", data.replace("_motion_common", "_recorded_common")):
+            if other != data and other in cards and len({str(next(iter(next(iter(cards[d].values())).values()))["demonstrations"]) for d in (data, other)}) > 1:
+                wrong.append(f"{data} and {other}: not the same demonstrations")
+    return "\n".join([*out, "", *([f"!! {w}" for w in wrong] or ["Within every row only the seed differs, and both data versions of a task hold the same demonstrations."]), "", ""])
 
 
 def trained(method: str) -> str:
@@ -190,7 +217,7 @@ def main():
     if args.by_start:
         print(by_start(data, hand))
         return
-    text = report(data)
+    text = trainings(args.store) + report(data)
     if hand or arm:
         text += "\n" + parts(data, hand, arm) + "\n# The hand alone\n\n" + report(hand)
     print(text)

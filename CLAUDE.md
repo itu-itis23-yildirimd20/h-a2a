@@ -1,7 +1,7 @@
 # H-A2A — notes for Claude Code
 
-**This branch is a PROPOSAL, NOT APPROVED (2026-12-26).** The plan in force is on `berker/gripper-commands-and-new-tasks`. Do not merge or
-bring anything from here to the notebook's branch before Berker agrees, and do not describe these changes as decided.
+**Branch of the main training, not merged.** Merge into `dev` or `main` only after the whole team has agreed. `berker/gripper-commands-and-new-tasks`
+is the version that the notebook of 2026-12-26 runs: push nothing there while a training uses it.
 
 Start with `README.md` (status, results so far, setup, remaining work). This file adds what an assistant needs to
 work safely in this repo. Code, comments and commit messages in English. The team writes to you in Turkish: answer in
@@ -34,7 +34,7 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
   least once, and both measured fingers ≥ 0.015; rollouts do not stop at the first checker success.
 - Primary test: H-A2A vs A2A, release-aware success, Bowl, seeds 0–4, exact permutation test over the 10 models.
 - A2A-Noise ε=0.02 with independent pairing (no minibatch OT); A2A-Mask ε=0.02 on the arm only; A2A-BCE threshold 0.5.
-- First stage: both methods of a seed on the same GPU type (now noted per training in `gpu.txt`); latency on one machine.
+- First stage: both methods of a seed on the same GPU type (now noted per training in `card.json`); latency on one machine.
 
 ## Environment (Defne's machine; teammates: see README "Setup")
 
@@ -65,11 +65,12 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
   its results with older ones of `stove_pan`. Bowl and Stack Cube keep RoboVerse's contacts.
 - H-A2A is now v5 (`h_a2a_v5_policy.py`): A2A untouched plus a detached gripper network. A2A and A2A-Th are evaluated from the v5
   checkpoints (`_flow`, `_flow_th`), so do not train `a2a` separately for the comparison.
-- Proposed on this branch: the v5 network learns the commands that the finger motion shows (`gripper_labels: motion`). In the approved plan
-  (`threshold`) it learns the 0.02 m rule, as A2A-Th. Where the commands are right both give the same labels. Results on
-  `bowl_recorded_common` without `motionlabels` in the folder name used the 0.02 m rule: do not mix them.
-- Proposed on this branch: `stack_cube_lost`, Stack Cube with its commands removed (`--lost`: finger positions as in the LIBERO files; images,
-  joints and arm targets stay the same). Bowl's version without commands is RoboVerse's own file (`--gripper recorded`).
+- The v5 network learns the commands that the finger motion shows (`gripper_labels: motion`). Until 2026-12-26 it learned the 0.02 m rule, as
+  A2A-Th. Where the commands are right both give the same labels; trainings on data without commands must not be mixed. `recipe.py` checks
+  this: `run_task.py` never uses a finished training whose settings, data or labels are not those of the planned one.
+- Main training: results only in `<folder>/main_training`, one person per task and Drive. Earlier trainings come in through `--reuse`, never by hand.
+- `--lost` takes the gripper commands away (finger positions as in the LIBERO files; images, joints and arm targets stay the same). Bowl's
+  version without commands is RoboVerse's own file (`--gripper recorded`). `stack_cube_near`: Stack Cube with a start area of 5 x 5 cm per cube.
 - The arm is not our question: it is A2A's in every method. `hand_or_arm.py` measures the hand by itself (`--alone`), next to the success.
 - The quick study without images (`state_study.py`) decides what is worth training on Colab. Compare several seeds: one run varies by ± 0.04.
 - Choose on `--split dev`, report `--split test` once.
