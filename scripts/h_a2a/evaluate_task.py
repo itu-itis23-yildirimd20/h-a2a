@@ -60,6 +60,9 @@ def main():
     init = load_traj(env, path)[0][lo:hi]
     a, b = map(int, args.episodes.split(":")) if args.episodes else (0, len(init))
     done = {r["episode"] for r in read_rows(args.out)}
+    if done:  # an interrupted evaluation continues, but only with the same checkpoint
+        before = json.loads((args.out / "config.json").read_text())["ckpt"]
+        assert before == str(args.ckpt), f"{args.out} holds episodes of {before}, not of {args.ckpt}"
 
     obs, _ = env.reset(states=[init[a]])
     args._grip_fn, grip = ev.grip_point_fn(obs.robots[ROBOT].body_names)

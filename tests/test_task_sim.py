@@ -92,3 +92,13 @@ def test_the_state_study_reaches_the_flow_through_a_nonlinear_object_encoder():
     obs = {"objects": torch.stack([torch.zeros(14), torch.ones(14), 2 * torch.ones(14)]), "agent_pos": torch.zeros(3, 9)}
     a, mid, b = policy.obs_encoder(obs)
     assert a.shape == (265,) and not torch.allclose((a + b) / 2, mid, atol=1e-3)
+
+
+def test_select_episodes_keeps_whole_episodes_in_order():
+    from state_study import select_episodes
+
+    data = {k: np.arange(9)[:, None] for k in ("state", "objects", "action")} | {"ends": np.array([2, 5, 9]), "info": "[]"}
+    out = select_episodes(data, [True, False, True])
+    assert out["ends"].tolist() == [2, 6]
+    for k in ("state", "objects", "action"):
+        assert out[k][:, 0].tolist() == [0, 1, 5, 6, 7, 8]

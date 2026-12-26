@@ -93,6 +93,18 @@ def collect(task, gripper, demos=None):
     print(f"{task} {gripper}: {len(keep)}/{len(info)} demonstrations kept, {sum(r['success_any'] for r in info)} reached success", flush=True)
 
 
+def select_episodes(data, keep):
+    """Only the episodes where keep is true, in every array of a collected data set."""
+    starts = np.r_[0, data["ends"][:-1]]
+    rows = np.concatenate([np.arange(s, e) for s, e, k in zip(starts, data["ends"], keep) if k])
+    lengths = (data["ends"] - starts)[np.asarray(keep)]
+    return {**{k: v[rows] for k, v in data.items() if k in ("state", "objects", "action")}, "ends": np.cumsum(lengths)}
+
+
+def kept_demos(data):
+    return [r["demo"] for r in json.loads(str(data["info"])) if r["kept"]]
+
+
 def window_rows(ends):
     """(N, 16) buffer rows of every training window: 7 steps of padding on both sides, as RobotImageDataset."""
     rows, start = [], 0
@@ -241,16 +253,17 @@ def run(a):
     import torch
 
     torch.set_num_threads(a.threads)
-    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "")
+    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "")
     out = OUT / a.split / a.task / f"{tag}__{a.gripper}__seed{a.seed}.json"
     if out.exists() and not a.overwrite:
         print("skip", out)
         return
     data = dict(np.load(data_path(a.task, a.gripper, a.demos)))
+    if a.common:
+        other = set(kept_demos(np.load(data_path(a.task, a.common, a.demos))))
+        data = select_episodes(data, [i in other for i in kept_demos(data)])
     if a.max_demos:
-        data["ends"] = data["ends"][: a.max_demos]
-    n = int(data["ends"][-1])
-    data = {k: (v[:n] if k in ("state", "objects", "action") else v) for k, v in data.items()}
+        data = select_episodes(data, np.arange(len(data["ends"])) < a.max_demos)
     spec = SPECS[a.task]
     t0 = time.time()
     policy, info = train(a.policy, data, a.seed, a.steps, a.width, a.lr, a.override or ())
@@ -290,6 +303,7 @@ def main():
             p.add_argument("--lr", type=float, default=1e-3, help="the image runs use 1e-4 for networks four times as wide")
             p.add_argument("--episodes", type=int, default=100)
             p.add_argument("--max_demos", type=int, default=0)
+            p.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
             p.add_argument("--threads", type=int, default=1)
             p.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()

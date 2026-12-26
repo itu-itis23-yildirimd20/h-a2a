@@ -55,6 +55,10 @@ python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_
 python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_v2b --seeds 0 1 2 3 4 --store <folder>
 ```
 
+`--gripper recorded` trains on the commands as they are in the files, and `--common <other version>` keeps only the demonstrations that
+both versions replay successfully (36 of 50 on Bowl), so that two versions differ in the commands alone. Every version has its own
+results folder, e.g. `bowl_recorded_common` and `bowl_motion_common`.
+
 `--task stack_cube_300` trains Stack Cube on 300 demonstrations instead of 100: the cubes start in a large area, and in the state-based
 study success on new starts rises from 0.17 to 0.40 (one seed each).
 

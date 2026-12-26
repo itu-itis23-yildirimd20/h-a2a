@@ -8,8 +8,12 @@ Per run: 30 epochs x 250 optimizer steps of batch 32 (the proposal's protocol, f
 the 100 test states. A2A checkpoints are evaluated twice: as they are, and with thresholded fingers ("<method>_th").
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
-    <store>/runs/<task>/<method>/seed<k>/         slim checkpoint (EMA weights only) and training log
-    <store>/eval/<task>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs)
+    <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only) and training log
+    <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs)
+
+<data> is the task's name for the normal data (gripper commands recovered from the finger motion). Other versions get their own name:
+"bowl_recorded" for --gripper recorded, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train
+on the same demonstrations: those that reach the goal in simulation with either version of the commands.
 """
 
 from __future__ import annotations
@@ -51,6 +55,43 @@ def store_copy(src: pathlib.Path, dst: pathlib.Path):
     tmp = dst.with_name(dst.name + ".tmp")
     shutil.copyfile(src, tmp)
     os.replace(tmp, dst)
+
+
+def data_name(task, gripper, common=None) -> str:
+    """Folder name of a data version, so that runs on different data never share a checkpoint or an episode file."""
+    return task if gripper == "motion" and not common else f"{task}_{gripper}" + ("_common" if common else "")
+
+
+def common_subset(src: pathlib.Path, other: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
+    """Copy of src with only the demonstrations that other also kept."""
+    import numpy as np
+    import zarr
+
+    if dst.with_suffix(".json").exists():
+        return dst
+    info = json.loads(src.with_suffix(".json").read_text())
+    both = {r["demo"] for r in json.loads(other.with_suffix(".json").read_text())["demos"] if r["kept"]}
+    kept = [r["demo"] for r in info["demos"] if r["kept"]]
+    old = zarr.open(str(src), "r")
+    ends = old["meta/episode_ends"][:]
+    assert len(ends) == len(kept), f"{src}: {len(ends)} episodes, {len(kept)} in the list"
+    shutil.rmtree(dst, ignore_errors=True)
+    root, new_ends, n = zarr.group(str(dst)), [], 0
+    data = root.create_group("data")
+    for demo, lo, hi in zip(kept, [0, *ends[:-1]], ends):
+        if demo not in both:
+            continue
+        for key, src_array in old["data"].arrays():
+            if key not in data:
+                data.create_dataset(key, shape=(0, *src_array.shape[1:]), chunks=src_array.chunks, dtype=src_array.dtype, compressor=src_array.compressor)
+            data[key].append(src_array[lo:hi])
+        n += int(hi - lo)
+        new_ends.append(n)
+    root.create_group("meta").create_dataset("episode_ends", data=np.array(new_ends, np.int64))
+    rows = [{**r, "kept": r["kept"] and r["demo"] in both} for r in info["demos"]]
+    dst.with_suffix(".json").write_text(json.dumps({**info, "kept": len(new_ends), "frames": n, "demos": rows}))
+    print(f"== data: {len(new_ends)} demonstrations are in both versions, {n} frames", flush=True)
+    return dst
 
 
 def get_data(task, gripper, store, jobs) -> pathlib.Path:
@@ -95,7 +136,7 @@ def train_command(task, zarr, seed, epochs, out, args, extra=()):
 
 
 def train(task, method, seed, zarr, store, args) -> pathlib.Path:
-    rel = pathlib.Path("runs") / task / method / f"seed{seed}"
+    rel = pathlib.Path("runs") / args.data / method / f"seed{seed}"
     local, kept = ROOT / "il_outputs" / "multi" / rel / "slim.ckpt", store / rel / "slim.ckpt"
     if local.exists():
         return local
@@ -106,7 +147,7 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path:
     out = local.parent
     log = out / "train.log"
     t0 = time.time()
-    print(f"== train {task} {method} seed {seed} ({time.strftime('%H:%M')}), log: {log}", flush=True)
+    print(f"== train {args.data} {method} seed {seed} ({time.strftime('%H:%M')}), log: {log}", flush=True)
     sh(train_command(task, zarr, seed, args.epochs, out, args), log, {"policy_name": method})
     full = out / "checkpoints" / f"{args.epochs}.ckpt"
     slim_checkpoint(full, local)
@@ -139,7 +180,7 @@ def preflight(task, methods, zarr, args):
 
 def evaluate(task, method, seed, ckpt, threshold, store, args):
     name = method + ("_th" if threshold else "")
-    rel = pathlib.Path("eval") / task / name / f"seed{seed}" / args.split
+    rel = pathlib.Path("eval") / args.data / name / f"seed{seed}" / args.split
     if (store / rel / "summary.json").exists():
         return
     out = ROOT / "eval_outputs" / "multi" / rel
@@ -166,14 +207,14 @@ def evaluate(task, method, seed, ckpt, threshold, store, args):
     subprocess.run(["tar", "cf", out / "episodes.tar", "-C", out, "episodes"], check=True)
     for f in ("episodes.tar", "episodes.jsonl", "config.json", "summary.json"):  # summary last: it marks the run as finished
         store_copy(out / f, store / rel / f)
-    print(f"== {task} {name} seed {seed}: success {json.loads((out / 'summary.json').read_text())['success_release_aware']:.2f} ({(time.time() - t0) / 60:.0f} min)", flush=True)
+    print(f"== {args.data} {name} seed {seed}: success {json.loads((out / 'summary.json').read_text())['success_release_aware']:.2f} ({(time.time() - t0) / 60:.0f} min)", flush=True)
 
 
-def table(store, task, split):
+def table(store, data, split):
     import numpy as np
 
-    print(f"\n{task}, {split} states: success rate per seed")
-    for d in sorted((store / "eval" / task).glob("*")):
+    print(f"\n{data}, {split} states: success rate per seed")
+    for d in sorted((store / "eval" / data).glob("*")):
         v = {int(p.parts[-3].removeprefix("seed")): json.loads(p.read_text())["success_release_aware"] for p in d.glob(f"seed*/{split}/summary.json")}
         if v:
             x = [v[k] for k in sorted(v)]
@@ -186,6 +227,7 @@ def main():
     ap.add_argument("--methods", nargs="+", default=["a2a", "h_a2a_v3"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
+    ap.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
     ap.add_argument("--store", type=pathlib.Path, required=True)
     ap.add_argument("--split", choices=["test", "dev"], default="test")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)), help="simulator processes for data and evaluation")
@@ -199,10 +241,10 @@ def main():
     args = ap.parse_args()
     args.micro = 4 if args.train_config == "laptop_6gb" else 1  # micro-batches per optimizer step
     args.eval_jobs = args.eval_jobs or args.jobs
-    suffix = "" if args.gripper == "motion" else f"_{args.gripper}"
-    if suffix:  # results of other data versions never mix with the main ones
-        args.store = args.store.with_name(args.store.name + suffix)
+    args.data = data_name(args.task, args.gripper, args.common)
     zarr = get_data(args.task, args.gripper, args.store, args.jobs)
+    if args.common:
+        zarr = common_subset(zarr, get_data(args.task, args.common, args.store, args.jobs), zarr.with_name(f"h_a2a_{args.data}_{args.common}.zarr"))
     if args.preflight:
         return preflight(args.task, args.methods, zarr, args)
     for seed in args.seeds:
@@ -211,7 +253,7 @@ def main():
             evaluate(args.task, method, seed, ckpt, False, args.store, args)
             if method in ("a2a", "a2a_os"):
                 evaluate(args.task, method, seed, ckpt, True, args.store, args)
-        table(args.store, args.task, args.split)
+        table(args.store, args.data, args.split)
     print("\nALL DONE")
 
 
