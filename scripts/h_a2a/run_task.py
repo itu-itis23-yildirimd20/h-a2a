@@ -15,13 +15,13 @@ thresholded fingers ("<method>_th"), H-A2A v5 checkpoints with each gripper netw
 "h_a2a_v5_scene" and "h_a2a_v5_path") and as the A2A they contain ("h_a2a_v5_flow", "h_a2a_v5_flow_th").
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
-    <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only) and training log
+    <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only), training log, GPU type
     <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs),
                                                   videos/ (every tenth episode of seed 0)
 
 <data> is the task's name for the normal data (gripper commands recovered from the finger motion). Other versions get their own name:
 "bowl_recorded" for --gripper recorded, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train
-on the same demonstrations: those that reach the goal in simulation with either version of the commands. "stove_pan_moved4" adds
+on the same demonstrations: those that reach the goal in simulation with either version of the commands. "stove_pan_firm_moved4" adds
 4 episodes per demonstration with new object positions (demo_augment.py). Runs with another training length get a suffix, e.g.
 "stack_cube_300_90ep".
 """
@@ -46,13 +46,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 
 # The experiments of the report, one plan per team member. Bowl compares the two versions of the gripper commands on the same
-# demonstrations; Stove + Pan compares the demonstrations alone with additional episodes at new object positions; Stack Cube has six
-# times the data and trains longer, see README. A2A itself is not in the list because every v5 checkpoint contains it.
+# demonstrations; Stove + Pan compares the demonstrations alone with additional episodes at new object positions, both with fingers
+# that do not let the pan turn (task_sim.py); Stack Cube has six times the data and trains longer, see README. A2A itself is not in
+# the list because every v5 checkpoint contains it.
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
 PLANS = {
     "bowl": [{"task": "bowl", "gripper": "recorded", "common": "motion"}, {"task": "bowl", "gripper": "motion", "common": "recorded"}],
     "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
-    "stove_pan": [{"task": "stove_pan"}, {"task": "stove_pan", "moved": 4}],
+    "stove_pan": [{"task": "stove_pan_firm"}, {"task": "stove_pan_firm", "moved": 4}],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
 A2A_EVALUATIONS = [("", []), ("_th", ["--gripper_threshold"])]
@@ -147,6 +148,13 @@ def get_data(task, gripper, store, jobs, moved=0) -> pathlib.Path:
     return zarr
 
 
+def gpu_name() -> str:
+    try:
+        return subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True).stdout.partition("\n")[0] or "no GPU"
+    except FileNotFoundError:
+        return "no GPU"
+
+
 def slim_checkpoint(src: pathlib.Path, dst: pathlib.Path):
     """Keep what evaluation needs: the config and the EMA weights (about a quarter of the full file)."""
     import dill
@@ -186,7 +194,8 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path:
     full.unlink()
     store_copy(local, kept)
     store_copy(log, kept.with_name("train.log"))
-    print(f"== trained in {(time.time() - t0) / 60:.0f} min", flush=True)
+    kept.with_name("gpu.txt").write_text(gpu_name() + "\n")
+    print(f"== trained in {(time.time() - t0) / 60:.0f} min on {gpu_name()}", flush=True)
     return local
 
 

@@ -32,6 +32,7 @@ The operator's open / close command is lost. Executing or imitating these target
 | Pick-Place Bowl | 41/50 | 50/50 | 50/50 |
 | Stove + Pan (turn on the stove, put the pan on it) | 4/50 | 35/50 | 36/50 |
 | Stack Cube (files already store commands) | 100/100 | – | – |
+| Stack Cube with its commands removed in the same way | 0/100 | 38/100 | 100/100 (`--settle 6`) |
 
 All Bowl results below were trained on the recorded targets. 132 of A2A's 136 failures there are `grasp_miss` or `transport`;
 for A2A-Th, which always executes a full close, it is 9 of 12. So part of what we read as a weakness of A2A's continuity
@@ -40,12 +41,39 @@ one seed, 100 dev states) reaches 100/100**, against 0.728 below (34 demonstrati
 isolates the commands (`--common`, same 36 demonstrations, five seeds, test states) is still to be run; until then, do not describe
 the Bowl gap as a property of the method.
 
+The last row is a check with a known answer: Stack Cube stores the true commands. `--remove_command` replaces them by the finger
+positions measured one step later, as in the LIBERO files, and the three ways start from there. The cube is as wide as the threshold (the
+fingers hold it at 17.5 to 22.5 mm each), so the 0.02 rule fails. The motion rule returns the true command at every step of 788
+demonstrations (those of the first 800 that reach the goal). Two limits: these demonstrations close once and never release, and the rule needs `settle=6` here, because the fingers
+run 5 mm into the soft contact and spring back, which it otherwise reads as a release. The LIBERO data are built with `settle=0`; with
+6, the replays reach 50/50 on Bowl and 34/50 on Stove + Pan.
+
 - `roboverse_learn/il/policies/h_a2a/gripper_commands.py` recovers the commands (`--gripper motion`, the default of the new scripts).
-- `python scripts/h_a2a/replay_gripper.py --task bowl` reproduces the table row by row.
+- `python scripts/h_a2a/replay_gripper.py --task bowl` reproduces the table row by row; the last row is
+  `--task stack_cube --demos 0 100 --remove_command --settle 6`.
+
+## Second finding: the pan turned in the hand (2026-12-26)
+
+On Stove + Pan the simulated pan hung down from the fingers, stayed too low and knocked over the coffee pot (moka pot) next to the stove. In
+LIBERO's own recordings of the same motions it stays level. MuJoCo contacts of dimension 3 (`condim`), which RoboVerse's fingers have, only
+resist sliding; the pan's friction against twisting (0.3 in its LIBERO file) needs dimension 4, which LIBERO's finger meshes have.
+`contact_study.py` replays all 50 demonstrations with recovered commands and compares the pan with its recorded path (medians):
+
+| Stove + Pan | goal reached | distance to the recorded path | tilt in the hand | highest point | coffee pot knocked over |
+| --- | --- | --- | --- | --- | --- |
+| LIBERO's recording | | | 9° | 22 cm | 2/50 |
+| RoboVerse's fingers (condim 3) | 36/50 | 7.6 cm | 25° | 14 cm | 28/50 |
+| fingers with condim 4 (`stove_pan_firm`) | 45/50 | 2.6 cm | 8° | 21 cm | 1/50 |
+
+`stove_pan_firm` is Stove + Pan with this one change; `--plan stove_pan` uses it for data and evaluation, 42 instead of 34 demonstrations are
+usable. The setting was chosen by the distance to the recorded path, not by the success of a policy. LIBERO's other gripper settings
+(`impratio` 20, elliptic friction cone, stiffer fingers) move the path by at most 0.5 cm once the contact has dimension 4, so they are left out.
+Bowl and Stack Cube stay as RoboVerse has them: with recovered commands the bowl follows its path to 1.9 cm in 50/50 replays (condim 4: 2.0 cm,
+49/50), and the cube is placed in 100/100 replays either way.
 
 ## Second stage: three tasks with recovered commands
 
-Tasks: `bowl`, `stack_cube`, `stove_pan` (two grasps and two releases). `stove_pan` takes the place of Open Drawer, where the
+Tasks: `bowl`, `stack_cube`, `stove_pan_firm` (Stove + Pan, two grasps and two releases). Stove + Pan takes the place of Open Drawer, where the
 gripper does not decide the outcome: the drawer opens in 46 of 50 replays as recorded, 46 with the gripper always open, 46
 with the 0.02 threshold (which closes in only 9 demonstrations) and 30 with a full close recovered from the finger motion.
 Its partial closes are also the limit of the recovery: do not use `--gripper motion` where a demonstration closes partly on purpose.
@@ -75,18 +103,21 @@ Stove + Pan gains nothing from the longer training with A2A (0.88 and 0.87) and 
 to 0.70 there, so check it at 90 epochs before calling a gap final.
 
 A run collects the data, trains (30 or 90 epochs × 250 steps of batch 32), evaluates each policy of a checkpoint once on 100 test states
-and copies every finished piece to `<folder>`; running it again continues.
+and copies every finished piece to `<folder>`; running it again continues. The GPU type may change between sessions: A2A, A2A-Th and v5
+share a training, and `gpu.txt` next to every checkpoint says where it was trained.
 The motionless end of a demonstration is cut before training: every Stack Cube file is padded to 248 steps, a median of 117 of
 them after the cube is in place, so almost half of the untrimmed windows show a robot that stands still.
 Choices are made on the `dev` states only (`--split dev`), final numbers come from the `test` states.
 
 | file | what |
 | --- | --- |
-| `scripts/h_a2a/task_sim.py` | the three tasks: demonstrations, dev / test states, simulator |
+| `scripts/h_a2a/task_sim.py` | the tasks: demonstrations, dev / test states, simulator, finger contacts |
 | `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
 | `scripts/h_a2a/analyze_tasks.py` | results tables, intervals and exact tests from one or several results folders |
 | `scripts/h_a2a/demo_augment.py` | new training episodes from the demonstrations: new object positions, disturbed replays |
 | `scripts/h_a2a/state_study.py` | the same policies on object poses instead of images: minutes per run on a CPU, for choosing what to train |
+| `scripts/h_a2a/contact_study.py` | does the simulator hold an object as LIBERO recorded it? |
+| `scripts/h_a2a/gripper_study.py` | several gripper networks on the same finished arm: what must the network see, what should it be asked |
 | `policies/h_a2a/h_a2a_v5_policy.py` | H-A2A v5: A2A for the arm, a separate network that follows the arm path for the gripper |
 | `policies/h_a2a/h_a2a_v3_policy.py`, `h_a2a_v4_policy.py` | earlier attempts: late-switch training examples; one decoder for both |
 
@@ -97,25 +128,27 @@ the measured fingers, and decides open or closed at every step. No gradient flow
 (`tests/test_h_a2a_v5.py` checks that loss and gradients are identical). One checkpoint holds H-A2A (`_full`), two ablations
 (`_scene`: without A2A's fingers, `_path`: arm path only), A2A (`_flow`) and A2A-Th (`_flow_th`), all with the same arm.
 
-Checks behind it, with object poses instead of images (`state_study.py`, 100 dev starts per run, one run varies by about ± 0.04):
+Checks behind it, with object poses instead of images (`state_study.py`, the last two rows `gripper_study.py`; 100 dev starts per run,
+one run varies by about ± 0.04, p from exact McNemar tests over two runs):
 
 | explanation for the failure of v1 to v3 | test | outcome |
 | --- | --- | --- |
 | the demonstrations contain no late switch and no recovery | four disturbed replays per demonstration as extra training data, gripper up to 16 steps late, arm targets disturbed (Stove + Pan) | not confirmed: v2b 0.60 → 0.57, A2A 0.88 → 0.78 |
 | the gripper loss disturbs the arm | one decoder for arm and gripper (v4, Stove + Pan), gripper loss with weight 1 or 0.1 | confirmed: arm error on unseen expert episodes 25 against 18 mrad (A2A 20); success alone did not rise yet (0.71 and 0.75 against 0.73) |
-| the head decides without seeing the proposed motion | the same gripper network with and without A2A's proposed fingers (Bowl, commands as recorded) | confirmed: 0.82 and 0.90 without, 0.95 and 0.96 with them; without them the hand sometimes never opens although the bowl is on the plate |
-| "in how many steps is the next switch" is the wrong question | the same finished arms and inputs, the network asked that or "open or closed at each step" | not confirmed: 0.93, 0.98 against 0.95, 0.96 on Bowl and 0.91, 0.86 against 0.86, 0.92 on Stove + Pan |
+| the head decides without seeing the proposed motion | the same finished arms, the gripper network with and without A2A's proposed fingers | confirmed on Bowl with recorded commands: 0.87 and 0.92 without, 0.95 and 0.96 with them (paired starts, p = 0.004); without them the hand sometimes never opens although the bowl is on the plate. No difference on Stove + Pan with corrected commands: 0.87, 0.91 and 0.86, 0.92 |
+| "in how many steps is the next switch" is the wrong question | the same finished arms and inputs, the network asked that or "open or closed at each step" | not confirmed: 0.91, 0.97 against 0.95, 0.96 on Bowl (p = 0.45) and 0.91, 0.89 against 0.86, 0.92 on Stove + Pan (p = 0.84) |
 
 | 100 dev starts, one number per training | H-A2A v2b | A2A | A2A-Th | **v5** | v5 `_scene` | v5 `_path` |
 | --- | --- | --- | --- | --- | --- | --- |
-| Stove + Pan, corrected commands, 34 demonstrations | 0.60, 0.61, 0.70 | 0.87, 0.87, 0.84 | 0.91, 0.83, 0.83 | 0.86, 0.92, 0.84 | 0.91, 0.90, 0.76 | 0.82 |
-| Bowl, recorded commands, 36 demonstrations | 0.84 | 0.84, 0.82 | 0.92, 0.97 | 0.95, 0.96 | 0.82, 0.90 | 0.37, 0.68 |
+| Stove + Pan, corrected commands, 34 demonstrations | 0.60, 0.61, 0.70 | 0.87, 0.87, 0.84 | 0.91, 0.83, 0.83 | 0.86, 0.92, 0.84 | 0.87, 0.91, 0.76 | 0.82, 0.89, 0.82 |
+| Bowl, recorded commands, 36 demonstrations | 0.84 | 0.84, 0.82 | 0.92, 0.97 | 0.95, 0.96 | 0.87, 0.92 | 0.49, 0.75 |
 | Bowl, corrected commands, the same 36 | 0.94 | 0.97, 0.95 | 0.97, 0.93 | 0.97, 0.98 | 0.96, 0.99 | 1.00, 0.93 |
 
 Means on Stove + Pan: 0.64 for v2b, 0.86 for A2A, 0.86 for A2A-Th, 0.87 for v5. The v2b values on Bowl come from all demonstrations of a
 version (37 and 47), the others from the shared 36. In the first two runs of the first two rows the v5 network was fitted on the finished
 arm, in the others together with it; the arm is the same either way. So v5 repairs the event head, does better than A2A when the commands
-are lost and as well as A2A when they are right. It is not better than A2A-Th, but needs no hand-chosen 0.02 m threshold.
+are lost and as well as A2A when they are right. It is as good as A2A-Th, not better; on lost commands both rest on the same 0.02 m rule,
+which A2A-Th applies to its output and v5 to the labels of its gripper network.
 
 What remains on Stove + Pan is not the gripper: in most failures of every method the hand reaches the pan a few centimetres off and tips it,
 or the pan slips. New object positions (`--moved 4`) aim at that. Tried and dropped: executing fewer than 8 steps before the next
@@ -262,7 +295,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 100 passed
+python -m pytest tests -q                         # 136 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):
@@ -367,8 +400,7 @@ mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/ev
 
 ## Remaining work (in order)
 
-1. Stack Cube on Colab (checks the notebook on a real GPU and shows whether A2A leaves room for improvement there).
-2. Bowl with recovered commands: does A2A still fail? Same methods and seeds as Stack Cube.
-3. Stove + Pan.
-4. Analysis: success per seed with intervals, exact permutation tests, failure types, switch timing, latency measured alone.
-5. Report (IEEE, English), slides, video.
+1. Check of v5 with camera images on Colab (notebook stage 1b: two seeds, dev states), one task per person: Bowl, Stack Cube, Stove + Pan.
+2. The full experiment (notebook stage 2: five seeds of v5 and v2b, test states). It reuses the trainings of the check.
+3. Analysis: success per seed with intervals, exact permutation tests, failure types, switch timing, latency measured alone.
+4. Report (IEEE, English), slides, video.

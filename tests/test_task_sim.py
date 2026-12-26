@@ -11,7 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" /
 
 from state_study import H, NOBS, T, window_rows  # noqa: E402
 from demo_augment import disturb, shift_profile, smooth_noise  # noqa: E402
-from task_sim import ARM, JOINTS, SPECS, action_dict, action_matrix, pose_features, sample_states, trim_still_tail  # noqa: E402
+from task_sim import ARM, JOINTS, SPECS, action_dict, action_matrix, pose_features, sample_states, state_file, trim_still_tail  # noqa: E402
 
 from roboverse_learn.il.policies.h_a2a.labels import window_positions  # noqa: E402
 
@@ -157,3 +157,39 @@ def test_shift_follows_the_grasped_object_and_then_the_target():
     y = shift_profile(a[140:290], SPECS["bowl"], pan, plate)
     np.testing.assert_array_equal(y[0], 0.0)
     np.testing.assert_allclose(y[118:], np.tile(plate, (len(y) - 118, 1)))
+
+
+def test_without_command_takes_the_next_finger_position_within_an_episode():
+    from state_study import without_command
+
+    q = np.zeros((7, 9), np.float32)
+    q[:, :2] = np.array([0.0, 0.03, 0.042, 0.02, 0.04, 0.01, 0.015])[:, None]
+    data = {"state": q, "action": np.full((7, 9), 0.5, np.float32), "ends": np.array([4, 7])}
+    out = without_command(data)
+    np.testing.assert_allclose(out["action"][:, 0], [0.03, 0.04, 0.02, 0.02, 0.01, 0.015, 0.015])  # 0.042 is out of range
+    assert (out["action"][:, 2:] == 0.5).all() and (data["action"] == 0.5).all()
+
+
+def test_finger_contacts_resist_twisting_only_where_the_task_says_so():
+    import mujoco
+
+    from task_sim import set_finger_condim
+
+    model = mujoco.MjModel.from_xml_string("""<mujoco><worldbody>
+        <body name="franka/panda_leftfinger"><geom size="0.01"/><geom size="0.01"/></body>
+        <body name="chefmate_8_frypan/object"><geom size="0.01"/></body></worldbody></mujoco>""")
+    set_finger_condim(model, 4)
+    assert model.geom_condim.tolist() == [4, 4, 3]
+    assert {key: spec.finger_condim for key, spec in SPECS.items()} == {"bowl": 3, "stove_pan": 3, "stack_cube": 3, "stack_cube_300": 3, "stove_pan_firm": 4}
+    # the same demonstrations and unseen starts as before
+    assert state_file(SPECS["stove_pan_firm"], "demos") == state_file(SPECS["stove_pan"], "demos")
+
+
+def test_tilt_ignores_turns_about_the_vertical():
+    from contact_study import tilt
+
+    quaternion = lambda axis, deg: [np.cos(np.radians(deg) / 2), *(np.sin(np.radians(deg) / 2) * np.eye(3)[axis])]  # noqa: E731
+    np.testing.assert_allclose(tilt(np.array([quaternion(0, 0), quaternion(0, 33), quaternion(1, -20), quaternion(2, 70)])), [0, 33, 20, 0], atol=1e-6)
+    # objects whose own frame lies on its side at the start, as the pan of LIBERO
+    w, x, y, z = quaternion(0, 90)
+    np.testing.assert_allclose(tilt(np.array([[w, x, y, z], quaternion(0, 100)])), [0, 10], atol=1e-6)

@@ -100,10 +100,10 @@ def test_plans_run_every_part_seed_by_seed(queue):
     assert [d for d, _, _, _ in trained[:4]] == ["h_a2a_bowl_recorded_common_motion"] * 2 + ["h_a2a_bowl_motion_common_recorded"] * 2
     assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 6
     go("--plan", "stove_pan", "--seeds", "0", "--methods", "h_a2a_v5")
-    assert trained[8:] == [("stove_pan_motion", "30", "h_a2a_v5", "0"), ("stove_pan_motion4", "30", "h_a2a_v5", "0")]
+    assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0"), ("stove_pan_firm_motion4", "30", "h_a2a_v5", "0")]
     go("--plan", "stack_cube", "--seeds", "0", "--methods", "a2a")
     assert trained[10:] == [("stack_cube_300_motion", "90", "a2a", "0")]
-    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_recorded_common", "bowl_motion_common", "stove_pan", "stove_pan_moved4", "stack_cube_300_90ep"}
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_recorded_common", "bowl_motion_common", "stove_pan_firm", "stove_pan_firm_moved4", "stack_cube_300_90ep"}
 
 
 def test_preflight_tries_every_policy_of_every_part(queue):

@@ -39,6 +39,7 @@ class TaskSpec:
     needs_release: bool  # success requires an open gripper at the end
     cubes: tuple[str, ...] = ()  # objects that look the same after a quarter turn (state_study.py)
     pick_event: int = 0  # number of gripper switches before the first grasp of `grasped` (demo_augment.py)
+    finger_condim: int = 3  # MuJoCo contact dimension of the fingers: 3 slides (RoboVerse), 4 also resists twisting
     # new initial states: box (x_lo, x_hi, y_lo, y_hi) per moving object. None = the file has spare demonstrations
     boxes: dict | None = field(default=None, hash=False)
     test_demos: tuple[int, int] | None = None
@@ -93,6 +94,11 @@ SPECS = {
 # The cubes start anywhere in a 35 x 50 cm area. In the state-based study A2A reaches 0.70 on the 99 starts it was trained on but
 # 0.17 on new ones, and 0.40 on new ones with 300 demonstrations (one seed each).
 SPECS["stack_cube_300"] = replace(SPECS["stack_cube"], key="stack_cube_300", demos=(0, 300))
+
+# In RoboVerse the pan turns in the hand: it hangs 25 degrees down where LIBERO recorded 9, and the moka pot is knocked over in 28 of
+# 50 replays (LIBERO: 2). The LIBERO objects have a friction against twisting, but it has no effect with contact dimension 3. With 4 the
+# pan follows its recorded path (contact_study.py). Bowl and Stack Cube replay the same either way and stay as RoboVerse has them.
+SPECS["stove_pan_firm"] = replace(SPECS["stove_pan"], key="stove_pan_firm", finger_condim=4)
 
 
 # ---------------------------------------------------------------------------------------- initial states
@@ -179,7 +185,19 @@ def make_env(spec: TaskSpec, camera: bool, device: str = "cpu"):
             ],
         }
     scenario = cls.scenario.update(robots=[ROBOT], simulator="mujoco", num_envs=1, headless=True, **kw)
-    return cls(scenario, device=device)
+    env = cls(scenario, device=device)
+    set_finger_condim(env.handler.physics.model.ptr, spec.finger_condim)
+    return env
+
+
+def set_finger_condim(model, condim: int):
+    """Contact dimension of every finger geom of a MuJoCo model; a contact takes the larger one of its two geoms."""
+    import mujoco
+
+    for i in range(model.ngeom):
+        body = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, model.geom_bodyid[i]) or ""
+        if "finger" in body:
+            model.geom_condim[i] = condim
 
 
 def load_traj(env, path: str):

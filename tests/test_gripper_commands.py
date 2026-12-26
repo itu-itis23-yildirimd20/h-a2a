@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets, commands_from_motion, recover_commands
+from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets, commands_from_motion, positions_as_targets, recover_commands
 
 
 def demo(width, jitter=0.0, seed=0):
@@ -44,3 +44,14 @@ def test_recorded_is_a_copy_and_mirrored_finger_sign_is_accepted():
 
 def test_an_open_gripper_that_only_jitters_never_closes():
     assert commands_from_motion(0.039 + np.random.default_rng(1).uniform(-0.001, 0.001, 200)).max() == 0
+
+
+def test_a_grasp_that_springs_back_is_no_release_after_the_settling_time():
+    """Finger positions measured on Stack Cube (mm per finger): the fingers run into the cube and come back to its surface."""
+    mm = [40, 40, 40, 33.8, 22.2, 15.0, 14.8, 16.2, 17.6, 18.5, 19.1, 19.5, *[19.7] * 40, 21, 27, 33, 39, 41]
+    f = positions_as_targets(np.repeat(np.array(mm)[:, None] / 1000, 2, 1))
+    assert f.max() == 0.04
+    np.testing.assert_array_equal(np.flatnonzero(np.diff(recover_commands(f, "motion"))) + 1, [3, 10])  # reads a release while the cube is held
+    b = recover_commands(f, "motion", settle=6)
+    np.testing.assert_array_equal(np.flatnonzero(np.diff(b)) + 1, [3, 53])
+    np.testing.assert_array_equal(command_targets(f, "motion", settle=6)[:, 0] == 0.0, b == 1)
