@@ -47,6 +47,8 @@ def any_task_env(name: str):
     if name in SPECS:
         return make_env(SPECS[name], camera=False), SPECS[name].traj
     cls = get_task_class(name)
+    # some tasks name a folder that was not released (Open Drawer: libero90_ground)
+    cls.traj_filepath = cls.traj_filepath.replace("/libero90_ground/", "/libero90/")
     env = cls(cls.scenario.update(robots=[ROBOT], simulator="mujoco", num_envs=1, headless=True, cameras=[]), device="cpu")
     return env, env.traj_filepath
 

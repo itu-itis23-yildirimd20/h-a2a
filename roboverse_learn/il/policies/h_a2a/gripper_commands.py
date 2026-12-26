@@ -16,6 +16,9 @@ Two ways to recover the command b_t (1 = close):
                 value since the last release, to 0 when it has grown by `delta` from its smallest value since the last
                 close. It does not depend on the width of the object.
 
+Both rules replace a partial close by a full one or by none. LIBERO's Open Drawer (fingers stay above 0.02 in 41 of 50
+demonstrations) opens 46/50 times as recorded and only 30/50 times with "motion".
+
 Files that already store commands (ManiSkill Stack Cube: 0.0 / 0.04) are left unchanged by both rules.
 """
 

@@ -43,8 +43,11 @@ until it is done, do not describe the Bowl gap as a property of the method.**
 
 ## Second stage: three tasks with recovered commands
 
-Tasks: `bowl`, `stack_cube`, `stove_pan` (two grasps and two releases; it replaces Open Drawer, where only 18% of the
-demonstrations contain a gripper event). Everything runs from one Colab notebook, `notebooks/h_a2a_colab.ipynb`, or directly:
+Tasks: `bowl`, `stack_cube`, `stove_pan` (two grasps and two releases). `stove_pan` takes the place of Open Drawer, where the
+gripper does not decide the outcome: the drawer opens in 46 of 50 replays as recorded, 46 with the gripper always open, 46
+with the 0.02 threshold (which closes in only 9 demonstrations) and 30 with a full close recovered from the finger motion.
+Its partial closes are also the limit of the recovery: do not use `--gripper motion` where a demonstration closes partly on purpose.
+Everything runs from one Colab notebook, `notebooks/h_a2a_colab.ipynb`, or directly:
 
 ```bash
 uv pip install -r requirements-colab.txt     # after torch 2.7.1 / torchvision 0.22.1
