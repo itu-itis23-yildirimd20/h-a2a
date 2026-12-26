@@ -124,8 +124,9 @@ def main():
 
     rows = sorted((json.loads(x) for f in part.glob("log_*.jsonl") for x in open(f)), key=lambda r: (r["copy"], r["demo"], r["trial"]))
     lo, hi = args.demos or SPECS[args.task].demos
-    clean = [r for r in rows if r["copy"] == 0]
-    assert [r["demo"] for r in clean] == list(range(lo, hi)), "some demonstrations were not replayed"
+    clean = [r["demo"] for r in rows if r["copy"] == 0]
+    assert SPECS[args.task].moved_only or clean == list(range(lo, hi)), "some demonstrations were not replayed"
+    kept = len({r["demo"] for r in rows if r["kept"]})
     shutil.rmtree(out, ignore_errors=True)
     root = zarr.group(str(out))
     comp = zarr.Blosc(cname="zstd", clevel=3, shuffle=1)
@@ -142,10 +143,10 @@ def main():
         n += len(ep["action"])
         ends.append(n)
     root.create_group("meta").create_dataset("episode_ends", data=np.array(ends, np.int64), compressor=comp)
-    info = {"task": args.task, "gripper": args.gripper, "lost": args.lost, "variant": args.variant, "replayed": len(clean), "kept": sum(r["kept"] for r in clean), "episodes": len(ends), "frames": n, "demos": rows}
+    info = {"task": args.task, "gripper": args.gripper, "lost": args.lost, "variant": args.variant, "replayed": hi - lo, "kept": kept, "episodes": len(ends), "frames": n, "demos": rows}
     out.with_suffix(".json").write_text(json.dumps(info))
     shutil.rmtree(part)
-    print(f"wrote {out}: kept {info['kept']}/{len(clean)} demonstrations, {len(ends)} episodes, {n} frames")
+    print(f"wrote {out}: kept {kept}/{hi - lo} demonstrations, {len(ends)} episodes, {n} frames")
 
 
 if __name__ == "__main__":

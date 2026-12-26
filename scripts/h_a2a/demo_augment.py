@@ -3,7 +3,8 @@ More training episodes from the same human demonstrations, made in simulation. T
 
     new positions   the hand path of a demonstration is moved with the objects: a shift of the pan also shifts the grasp, a shift
                     of the plate also shifts the release, and the shift changes slowly in between (the idea of MimicGen,
-                    Mandlekar et al. 2023, for pure translations). Joint targets come from inverse kinematics.
+                    Mandlekar et al. 2023). On Stack Cube the hand also turns with the cube. Joint targets come from inverse
+                    kinematics.
     recovery        the executed commands are disturbed, the labels are not: smooth offsets on the arm targets and gripper
                     switches that come too late (the idea of DART, Laskey et al. 2017). The demonstrations contain only
                     good behaviour, so a policy that leaves their path or misses a switch has never seen what to do next.
@@ -14,7 +15,7 @@ Every episode is replayed in MuJoCo and kept only if the task succeeds at its en
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from task_sim import ARM, ROBOT, TaskSpec, action_matrix, trim_still_tail
@@ -92,6 +93,12 @@ class HandIK:
         self.mj.mj_comPos(self.model, self.data)
         return self.data.xpos[self.body].copy(), self.data.xquat[self.body].copy()
 
+    def turned(self, quat, angle: float):
+        """The orientation quat after a further turn by angle about the vertical axis."""
+        out = np.zeros(4)
+        self.mj.mju_mulQuat(out, np.array([np.cos(angle / 2), 0.0, 0.0, np.sin(angle / 2)]), quat)
+        return out
+
     def solve(self, q, pos, quat, steps: int = 10, damping: float = 1e-4):
         """Joints near q that bring the hand to a pose, and the remaining error (m or rad, largest component)."""
         q, error = np.array(q, float), np.zeros(6)
@@ -112,8 +119,8 @@ class HandIK:
 
 def shift_profile(actions: np.ndarray, spec: TaskSpec, grasped: np.ndarray, target: np.ndarray) -> np.ndarray:
     """
-    (T, 2) horizontal shift of the hand at every step: 0 at the start, the shift of the grasped object around all of its
-    grasps, the shift of the target around the last release, linear in between.
+    (T, k) shift of the hand at every step, k = 2 (x, y) or 3 (and the angle): 0 at the start, that of the grasped object around all of
+    its grasps, that of the target around the last release, linear in between.
     """
     closed = actions[:, 0] < 0.02
     events = np.flatnonzero(np.diff(closed.astype(int))) + 1
@@ -126,24 +133,43 @@ def shift_profile(actions: np.ndarray, spec: TaskSpec, grasped: np.ndarray, targ
     end = events[-1] if released else len(actions) - 1
     margin = lambda gap: min(MARGIN, max(gap // 3, 0))  # noqa: E731
     knots = [
-        (start, np.zeros(2)),
+        (start, np.zeros(len(grasped))),
         (events[0] - margin(events[0] - start), grasped),
         (last_close + margin(end - last_close), grasped),
         (end - margin(end - last_close), target),
     ]
     t, v = np.array([k[0] for k in knots], float), np.stack([k[1] for k in knots])
     assert (np.diff(t) > 0).all(), t
-    return np.stack([np.interp(np.arange(len(actions)), t, v[:, i]) for i in range(2)], 1)
+    return np.stack([np.interp(np.arange(len(actions)), t, v[:, i]) for i in range(len(grasped))], 1)
 
 
-def shift_path(ik: HandIK, spec: TaskSpec, actions: np.ndarray, shift: dict[str, np.ndarray]) -> np.ndarray | None:
-    """(T, 9) targets of a demonstration for objects moved by shift (name: x, y), or None when the inverse kinematics finds no exact solution."""
+def quarter_turn(quat) -> float:
+    """Smallest angle in rad about the vertical axis that aligns a cube with the axes of the table, between -pi/4 and pi/4."""
+    w, x, y, z = np.ravel(quat).astype(float)
+    yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return float(np.pi / 4 - (yaw + np.pi / 4) % (np.pi / 2))
+
+
+def shift_path(ik: HandIK, spec: TaskSpec, actions: np.ndarray, shift: dict[str, np.ndarray], turn: float = 0.0, center: np.ndarray | None = None) -> np.ndarray | None:
+    """
+    (T, 9) targets of a demonstration for objects moved by shift (name: x, y), or None when the inverse kinematics finds no exact solution.
+    turn: the grasped object, which stood at center (x, y), is also turned by this angle in rad. The hand turns with it and stays turned.
+    """
     zero = np.zeros(2)
-    offsets = shift_profile(actions, spec, shift.get(spec.grasped, zero), shift.get(spec.target, zero))
+    grasped, target = shift.get(spec.grasped, zero), shift.get(spec.target, zero)
+    if turn:  # the hand is not exactly above the center, and that distance turns too
+        grasp = np.flatnonzero(np.diff((actions[:, 0] < 0.02).astype(int)) == 1)[spec.pick_event // 2] + 1
+        x, y = ik.pose(actions[grasp, 2:])[0][:2] - center
+        c, s = np.cos(turn), np.sin(turn)
+        beside = np.array([(c - 1) * x - s * y, s * x + (c - 1) * y])
+        grasped, target = np.r_[grasped + beside, turn], np.r_[target + beside, turn]
+    offsets = shift_profile(actions, spec, grasped, target)
     out = actions.copy()
     for t in np.flatnonzero(np.abs(offsets).max(1) > 1e-7):
         pos, quat = ik.pose(actions[t, 2:])
-        out[t, 2:], error = ik.solve(actions[t, 2:], pos + [*offsets[t], 0.0], quat)
+        if turn:
+            quat = ik.turned(quat, offsets[t, 2])
+        out[t, 2:], error = ik.solve(actions[t, 2:], pos + [*offsets[t, :2], 0.0], quat)
         if error > 2e-3:
             return None
     return out
@@ -160,18 +186,23 @@ def move_demo(ik: HandIK, spec: TaskSpec, init_state: dict, actions: np.ndarray,
     """
     A demonstration for new object positions (uniform in spec.boxes) and a new arm start: (initial state, (T, 9) targets), or None
     when the inverse kinematics finds no exact solution. arm = mean, std, min, max of the demonstrated arm starts.
+    With spec.moved_only the objects, which are cubes there, are also turned back to the axes of the table.
     """
     import torch
 
     state = copy.deepcopy(init_state)
-    shift = {}
+    shift, turn, center = {}, 0.0, None
     for name, (x0, x1, y0, y1) in spec.boxes.items():
         pos = torch.as_tensor(state["objects"][name]["pos"]).clone().float()
+        if spec.moved_only:
+            if name == spec.grasped:
+                turn, center = quarter_turn(state["objects"][name]["rot"]), pos[:2].numpy().copy()
+            state["objects"][name]["rot"] = torch.tensor([1.0, 0.0, 0.0, 0.0])
         new = np.array([rng.uniform(x0, x1), rng.uniform(y0, y1)])
         shift[name] = new - pos[:2].numpy()
         pos[:2] = torch.as_tensor(new)
         state["objects"][name]["pos"] = pos
-    path = shift_path(ik, spec, actions, shift)
+    path = shift_path(ik, spec, actions, shift, turn, center)
     if path is None:
         return None
     mean, std, low, high = arm
@@ -191,11 +222,14 @@ def episodes(env, spec: TaskSpec, init: list, actions: list, numbers, gripper: s
     Replay the demonstrations `numbers` and, for each one that works, make augment.copies new episodes (up to `tries` attempts each).
     record(initial state, labels, executed) runs one replay and returns (log, success at the end).
     Yields (row, log); log is None when the replay failed.
+    A task with moved_only gets one moved episode per demonstration and not the demonstration itself.
     lost: the robot executes the commands, but the labels are the finger positions that the file stores in their place. For a file that
     stores commands, the caller has to put the positions of the replay there (finger_positions).
     """
     from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets
 
+    if spec.moved_only:
+        augment = replace(augment, copies=augment.copies or 1, move=True)
     starts = np.array([[float(s["robots"][ROBOT]["dof_pos"][j]) for j in ARM] for s in init])
     arm = starts.mean(0), starts.std(0), starts.min(0), starts.max(0)
     ik = HandIK(env) if augment.copies and augment.move else None
@@ -205,7 +239,7 @@ def episodes(env, spec: TaskSpec, init: list, actions: list, numbers, gripper: s
         in_file = demo[:, :2].copy()
         demo[:, :2] = command_targets(in_file, gripper)
         demo = trim_still_tail(demo)
-        for c in range(1 + augment.copies):  # copy 0 = the demonstration itself
+        for c in range(1 if spec.moved_only else 0, 1 + augment.copies):  # copy 0 = the demonstration itself
             rng, ok = np.random.default_rng([i, c]), False
             for trial in range(1 if c == 0 else tries):
                 state, labels, executed = init[i], demo, demo

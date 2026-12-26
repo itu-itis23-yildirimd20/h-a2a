@@ -2,6 +2,7 @@
 
 import copy
 import pathlib
+import pickle
 import sys
 
 import numpy as np
@@ -52,6 +53,39 @@ def test_sampled_states_stay_in_their_boxes_and_depend_only_on_the_seed():
     assert (np.abs(pa[:, 0]) <= 0.05).all() and (pa[:, 1] >= 0.1).all() and (pa[:, 1] <= 0.2).all() and (pa[:, 2] == 0.3).all()
     assert all(s["stove"]["pos"] == [1.0, 1.0, 0.1] for s in a)
     assert data["franka"][0]["init_state"]["pan"] == before["franka"][0]["init_state"]["pan"]
+
+
+def test_unturned_states_have_no_rotation_in_the_boxes_and_the_same_positions():
+    data, boxes = fake_file(), {"pan": (-0.05, 0.05, 0.1, 0.2)}
+    for e in data["franka"]:
+        e["init_state"]["pan"]["rot"], e["init_state"]["stove"]["rot"] = [0.8, 0, 0, 0.6], [0.6, 0, 0, 0.8]
+    states = sample_states(data, boxes, 5, 1, unturned=True)
+    assert all(s["pan"]["rot"] == [1.0, 0.0, 0.0, 0.0] for s in states)
+    assert all(s["stove"]["rot"] == [0.6, 0, 0, 0.8] for s in states)  # not in a box
+    np.testing.assert_array_equal([s["pan"]["pos"] for s in states], [s["pan"]["pos"] for s in sample_states(data, boxes, 5, 1)])
+
+
+def test_unseen_states_of_the_near_cubes_have_their_own_files(monkeypatch, tmp_path):
+    import task_sim
+
+    near = SPECS["stack_cube_near"]
+    data = {ROBOT: [{"init_state": {ROBOT: {"dof_pos": {j: np.array([0.1 * i], np.float32) for j in ARM}}, "cube": {"pos": [0, 0, 0.02], "rot": [i]}, "base": {"pos": [0, 0, 0.02], "rot": [-i]}}} for i in range(1000)]}
+    monkeypatch.setattr(task_sim, "ROOT", tmp_path)
+    monkeypatch.setattr(task_sim, "read_traj", lambda path: data)
+    (tmp_path / near.traj).parent.mkdir(parents=True)
+    files = {split: state_file(near, split) for split in ("dev", "test")}
+    assert [(pathlib.Path(p).name, span) for p, span in files.values()] == [("franka_near_dev100_v2.pkl", (0, 100)), ("franka_near_test100_v2.pkl", (0, 100))]
+    assert state_file(near, "demos") == (near.traj, (0, 100))
+    first = []
+    for path, _ in files.values():
+        with open(tmp_path / path, "rb") as f:
+            states = [e["init_state"] for e in pickle.load(f)[ROBOT]]
+        assert len(states) == 100 and all(s[name]["rot"] == [1.0, 0.0, 0.0, 0.0] for s in states for name in near.boxes)
+        for name, (x0, x1, y0, y1) in near.boxes.items():
+            xy = np.array([s[name]["pos"][:2] for s in states])
+            assert (xy >= [x0, y0]).all() and (xy <= [x1, y1]).all() and np.ptp(xy, 0).min() > 0.04
+        first.append(states[0]["cube"]["pos"])
+    assert first[0] != first[1]  # dev and test do not share their starts
 
 
 def test_every_task_has_separate_training_dev_and_test_states():
@@ -189,6 +223,60 @@ def test_lost_commands_change_the_finger_labels_only(lost):
     np.testing.assert_allclose(labels[:, 0], fingers[: len(labels)] if lost else executed[:, 0])
 
 
+def yaw_quat(angle):
+    return np.array([np.cos(angle / 2), 0.0, 0.0, np.sin(angle / 2)])
+
+
+def test_a_turned_cube_is_aligned_with_the_table_by_the_smallest_turn():
+    from demo_augment import quarter_turn
+
+    for degrees in (0, 10, 44, 46, 80, 90, 135.5, 180, -30, -170):
+        turn = np.degrees(quarter_turn(yaw_quat(np.radians(degrees))))
+        assert abs(turn) <= 45 and abs((degrees + turn + 45) % 90 - 45) < 1e-6, (degrees, turn)
+
+
+def test_the_hand_keeps_its_place_at_a_cube_that_is_moved_and_turned():
+    from demo_augment import quarter_turn, shift_path
+
+    class Hand:  # the first four joints are x, y, z and the angle
+        pose = staticmethod(lambda q: (q[:3].copy(), yaw_quat(q[3])))
+        turned = staticmethod(lambda quat, angle: yaw_quat(2 * np.arctan2(quat[3], quat[0]) + angle))
+        solve = staticmethod(lambda q, pos, quat: (np.r_[pos, 2 * np.arctan2(quat[3], quat[0]), q[4:]], 0.0))
+
+    def in_frame_of(point, center, angle):
+        c, s = np.cos(angle), np.sin(angle)
+        return np.array([[c, s], [-s, c]]) @ (point - center)
+
+    cube, base, angle = np.array([0.2, 0.1]), np.array([-0.1, 0.15]), np.radians(30)
+    actions = np.zeros((200, 9))
+    actions[:, :2] = 0.04
+    actions[60:140, :2] = 0.0
+    actions[:, 2:4] = np.linspace([0.0, 0.0], cube + [0.004, -0.003], 200)
+    actions[50:75, 2:4], actions[125:, 2:4] = cube + [0.004, -0.003], base + [0.006, 0.001]
+    actions[50:, 5] = angle + 0.02
+    shift = {"cube": np.array([-0.19, -0.18]), "base": np.array([0.11, -0.07])}
+    turn = quarter_turn(yaw_quat(angle))
+    moved = shift_path(Hand, SPECS["stack_cube_near"], actions, shift, turn, cube)
+    np.testing.assert_allclose(moved[60, 5] - (angle + turn), 0.02)
+    np.testing.assert_allclose(in_frame_of(moved[60, 2:4], cube + shift["cube"], angle + turn), in_frame_of(actions[60, 2:4], cube, angle))
+    # the cube, wherever it is in the hand, ends beside the base as in the demonstration
+    held = lambda path, t, a: path[t, 2:4] - (path[60, 2:4] - a)  # noqa: E731
+    np.testing.assert_allclose(held(moved, 140, cube + shift["cube"]) - (base + shift["base"]), held(actions, 140, cube) - base, atol=1e-9)
+    np.testing.assert_allclose(moved[0], actions[0])
+    np.testing.assert_allclose(moved[:, 4], actions[:, 4])
+
+
+def test_near_cubes_are_trained_on_moved_demonstrations_only(monkeypatch):
+    import demo_augment
+
+    demo = [{"dof_pos_target": {j: (f if "finger" in j else 0.0) for j in JOINTS}} for f in np.r_[np.full(30, 0.04), np.zeros(30)]]
+    init = [{"robots": {ROBOT: {"dof_pos": {j: 0.0 for j in ARM}}}, "name": "file"}]
+    monkeypatch.setattr(demo_augment, "HandIK", lambda env: None)
+    monkeypatch.setattr(demo_augment, "move_demo", lambda ik, spec, state, actions, rng, arm: ({"name": "moved"}, actions))
+    rows = {key: [(r["copy"], log) for r, log in demo_augment.episodes(None, SPECS[key], init, [demo], [0], "motion", demo_augment.Augment(), lambda s, lab, ex: (s["name"], True))] for key in ("stack_cube", "stack_cube_near")}
+    assert rows == {"stack_cube": [(0, "file")], "stack_cube_near": [(1, "moved")]}
+
+
 def test_finger_contacts_resist_twisting_only_where_the_task_says_so():
     import mujoco
 
@@ -199,7 +287,7 @@ def test_finger_contacts_resist_twisting_only_where_the_task_says_so():
         <body name="chefmate_8_frypan/object"><geom size="0.01"/></body></worldbody></mujoco>""")
     set_finger_condim(model, 4)
     assert model.geom_condim.tolist() == [4, 4, 3]
-    assert {key: spec.finger_condim for key, spec in SPECS.items()} == {"bowl": 3, "stove_pan": 3, "stack_cube": 3, "stack_cube_300": 3, "stove_pan_firm": 4}
+    assert {key: spec.finger_condim for key, spec in SPECS.items()} == {"bowl": 3, "stove_pan": 3, "stack_cube": 3, "stack_cube_300": 3, "stack_cube_near": 3, "stove_pan_firm": 4}
     # the same demonstrations and unseen starts as before
     assert state_file(SPECS["stove_pan_firm"], "demos") == state_file(SPECS["stove_pan"], "demos")
 

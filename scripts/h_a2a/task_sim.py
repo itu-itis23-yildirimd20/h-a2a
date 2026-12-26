@@ -43,6 +43,8 @@ class TaskSpec:
     finger_condim: int = 3  # MuJoCo contact dimension of the fingers: 3 slides (RoboVerse), 4 also resists twisting
     # new initial states: box (x_lo, x_hi, y_lo, y_hi) per moving object. None = the file has spare demonstrations
     boxes: dict | None = field(default=None, hash=False)
+    # the demonstrations start outside the boxes and turned: for training they are moved into the boxes and turned back (demo_augment.py)
+    moved_only: bool = False
     test_demos: tuple[int, int] | None = None
     dev_demos: tuple[int, int] | None = None
 
@@ -97,6 +99,15 @@ SPECS = {
 # 0.17 on new ones, and 0.40 on new ones with 300 demonstrations (one seed each).
 SPECS["stack_cube_300"] = replace(SPECS["stack_cube"], key="stack_cube_300", demos=(0, 300))
 
+# With camera images 300 demonstrations are not enough for that area either: 0.12 to 0.15 on new starts for every method, 10 of 15 on starts
+# seen in training. Here the cubes start as the objects of the LIBERO tasks do: each in a 5 x 5 cm box, never turned.
+SPECS["stack_cube_near"] = replace(
+    SPECS["stack_cube"],
+    key="stack_cube_near",
+    boxes={"cube": (-0.025, 0.025, -0.105, -0.055), "base": (-0.025, 0.025, 0.055, 0.105)},
+    moved_only=True,
+)
+
 # In RoboVerse the pan turns in the hand: it hangs 25 degrees down where LIBERO recorded 9, and the moka pot is knocked over in 28 of
 # 50 replays (LIBERO: 2). The LIBERO objects have a friction against twisting, but it has no effect with contact dimension 3. With 4 the
 # pan follows its recorded path (contact_study.py). Bowl and Stack Cube replay the same either way and stay as RoboVerse has them.
@@ -112,10 +123,11 @@ def read_traj(path):
         return pickle.load(f)
 
 
-def sample_states(data: dict, boxes: dict, n: int, seed: int) -> list[dict]:
+def sample_states(data: dict, boxes: dict, n: int, seed: int, unturned: bool = False) -> list[dict]:
     """
     n new initial states: xy of every object in `boxes` uniform in its box, arm joints ~ N(file mean, file std) clipped to
     the range of the file, everything else copied from demonstration 0. Same recipe as make_heldout_states.py.
+    unturned: the objects in the boxes have no rotation, whatever demonstration 0 has.
     """
     eps = data[ROBOT]
     rng = np.random.default_rng(seed)
@@ -124,6 +136,8 @@ def sample_states(data: dict, boxes: dict, n: int, seed: int) -> list[dict]:
     for _ in range(n):
         s = copy.deepcopy(eps[0]["init_state"])
         for name, (x0, x1, y0, y1) in boxes.items():
+            if unturned:
+                s[name]["rot"] = [1.0, 0.0, 0.0, 0.0]
             s[name]["pos"] = [float(rng.uniform(x0, x1)), float(rng.uniform(y0, y1)), float(np.ravel(s[name]["pos"])[2])]
         for j, v in zip(ARM, np.clip(rng.normal(q.mean(0), q.std(0)), q.min(0), q.max(0))):
             s[ROBOT]["dof_pos"][j] = np.asarray([v], dtype=np.asarray(s[ROBOT]["dof_pos"][j]).dtype)
@@ -145,11 +159,11 @@ def state_file(spec: TaskSpec, split: str, n: int = 100) -> tuple[str, tuple[int
         return spec.traj, spec.test_demos if split == "test" else spec.dev_demos
     seed = {"test": 20261213, "dev": 777}[split]
     src = pathlib.Path(spec.traj)
-    path = src.with_name(src.stem.removesuffix("_v2") + f"_{split}{n}_v2.pkl")
+    path = src.with_name(src.name.split(".")[0].removesuffix("_v2") + "_near" * spec.moved_only + f"_{split}{n}_v2.pkl")
     if not (ROOT / path).exists():
         data = read_traj(src)
         eps = []
-        for s in sample_states(data, spec.boxes, n, seed):
+        for s in sample_states(data, spec.boxes, n, seed, unturned=spec.moved_only):
             ep = copy.deepcopy(data[ROBOT][0])
             ep["init_state"] = s
             eps.append(ep)
