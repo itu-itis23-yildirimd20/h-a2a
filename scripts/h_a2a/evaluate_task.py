@@ -71,14 +71,14 @@ def main():
 
     obs, _ = env.reset(states=[init[a]])
     args._grip_fn, grip = ev.grip_point_fn(obs.robots[ROBOT].body_names)
-    config = {k: str(v) for k, v in vars(args).items() if not k.startswith("_")} | {"states_file": path, "range": [lo, hi], "checkpoint": info, "grip_point": grip}
+    config = {k: str(v) for k, v in vars(args).items() if not k.startswith("_")} | {"states_file": path, "range": [lo, hi], "checkpoint": info, "grip_point": grip, "poses": spec.objects}
     (args.out / "config.json").write_text(json.dumps(config, indent=2))
     for ep in range(a, min(b, len(init))):
         if ep in done:
             continue
         t0 = time.time()
         video = bool(args.video_every) and ep % args.video_every == 0
-        log, frames = ev.run_episode(env, runner, init[ep], list(JOINTS), [0, 1], args, video, spec.grasped, spec.target, spec.needs_release)
+        log, frames = ev.run_episode(env, runner, init[ep], list(JOINTS), [0, 1], args, video, spec.grasped, spec.target, spec.needs_release, spec.objects)
         m = {"episode": ep, **ev.episode_metrics(log, [0, 1], args.settle_steps), "wall_s": round(time.time() - t0, 1)}
         np.savez_compressed(args.out / "episodes" / f"{ep:04d}.npz", **log)
         if frames:

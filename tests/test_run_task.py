@@ -42,7 +42,7 @@ def queue(tmp_path, monkeypatch):
     """run_task.main with training and evaluation replaced by notes of what was asked for."""
     trained, evaluated = [], []
 
-    def fake_sh(cmd, log=None, env=None):
+    def fake_sh(cmd, log=None, env=None, watch=None):
         if "--ckpt" in cmd:  # a rollout of the quick check before the training
             out = pathlib.Path(cmd[cmd.index("--out") + 1])
             out.mkdir(parents=True)
@@ -112,3 +112,44 @@ def test_preflight_tries_every_policy_of_every_part(queue):
     names = [f"eval_{x}" for x in ("h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v2b")]
     assert sorted(n for _, n, _ in evaluated) == sorted(names * 2)
     assert not store.exists()  # nothing of the check counts as a result
+
+
+TRAINING = """
+import json, pathlib, sys, time
+with open(sys.argv[1], "w", buffering=1) as f:
+    for epoch in range(30):
+        time.sleep(0.02)
+        f.write(json.dumps({"train_loss": 1.0, "global_step": epoch, "epoch": epoch, "lr": 1e-4}) + "\\n")
+sys.exit(int(sys.argv[2]))
+"""
+
+
+def test_a_running_training_says_how_far_it_is(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_task, "POLL", 0.01)
+    steps = tmp_path / "logs.json.txt"
+    run_task.sh([sys.executable, "-c", TRAINING, steps, "0"], tmp_path / "train.log", watch=run_task.Progress(steps, 30))
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2 and all("of 30, about 0 min left" in x for x in lines)
+    assert [int(x.split("epoch ")[1].split()[0]) // 10 for x in lines] == [1, 2]
+
+
+def test_time_left_counts_from_the_first_step(tmp_path, monkeypatch, capsys):
+    now = [1000.0]
+    monkeypatch.setattr(run_task.time, "time", lambda: now[0])
+    steps = tmp_path / "logs.json.txt"
+    progress = run_task.Progress(steps, 90)
+    progress()  # the data are being loaded, no log yet
+    for minutes, epoch in ((10, 0), (15, 5), (40, 30), (41, 31)):
+        now[0] = 1000.0 + 60 * minutes
+        with open(steps, "a") as f:
+            f.write(json.dumps({"train_loss": 1.0, "epoch": epoch}) + "\n")
+        progress()
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and lines[0].endswith("epoch 30 of 90, about 60 min left")
+
+
+def test_a_failed_command_shows_its_log_and_stops(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_task, "POLL", 0.01)
+    with pytest.raises(SystemExit, match="FAILED \\(3\\)"):
+        run_task.sh([sys.executable, "-c", "import sys; print('the reason'); sys.exit(3)"], tmp_path / "x.log")
+    assert "the reason" in capsys.readouterr().out

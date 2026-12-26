@@ -54,20 +54,24 @@ run 5 mm into the soft contact and spring back, which it otherwise reads as a re
 
 ## Second finding: the pan turned in the hand (2026-12-26)
 
-On Stove + Pan the simulated pan hung down from the fingers, stayed too low and knocked over the coffee pot (moka pot) next to the stove. In
+On Stove + Pan the simulated pan hung down from the fingers, stayed too low and knocked over the moka pot next to the stove. In
 LIBERO's own recordings of the same motions it stays level. MuJoCo contacts of dimension 3 (`condim`), which RoboVerse's fingers have, only
 resist sliding; the pan's friction against twisting (0.3 in its LIBERO file) needs dimension 4, which LIBERO's finger meshes have.
 `contact_study.py` replays all 50 demonstrations with recovered commands and compares the pan with its recorded path (medians):
 
-| Stove + Pan | goal reached | distance to the recorded path | tilt in the hand | highest point | coffee pot knocked over |
+| Stove + Pan | goal reached | distance to the recorded path | tilt in the hand | highest point | moka pot knocked over |
 | --- | --- | --- | --- | --- | --- |
 | LIBERO's recording | | | 9° | 22 cm | 2/50 |
 | RoboVerse's fingers (condim 3) | 36/50 | 7.6 cm | 25° | 14 cm | 28/50 |
-| fingers with condim 4 (`stove_pan_firm`) | 45/50 | 2.6 cm | 8° | 21 cm | 1/50 |
+| condim 4 on the finger meshes only | 41/50 | 5.4 cm | 14° | 17 cm | 19/50 |
+| condim 4 on the whole finger (`stove_pan_firm`) | 45/50 | 2.6 cm | 8° | 21 cm | 1/50 |
 
 `stove_pan_firm` is Stove + Pan with this one change; `--plan stove_pan` uses it for data and evaluation, 42 instead of 34 demonstrations are
-usable. The setting was chosen by the distance to the recorded path, not by the success of a policy. LIBERO's other gripper settings
-(`impratio` 20, elliptic friction cone, stiffer fingers) move the path by at most 0.5 cm once the contact has dimension 4, so they are left out.
+usable. The setting was chosen by the distance to the recorded path, not by the success of a policy. LIBERO's gripper file sets dimension 4
+on the finger meshes only, but it has one pad per finger where RoboVerse has five small ones, so it cannot be copied line by line; the
+whole finger comes closest to the recordings. LIBERO's other gripper settings are left out, because they move the median path by at most
+0.4 cm once the contact has dimension 4: stiffer fingers (`kp` 1000) 46/50 and 2.2 cm, `impratio` 20 with the elliptic friction cone 39/50
+and 2.7 cm, all three 39/50 and 2.5 cm.
 Bowl and Stack Cube stay as RoboVerse has them: with recovered commands the bowl follows its path to 1.9 cm in 50/50 replays (condim 4: 2.0 cm,
 49/50), and the cube is placed in 100/100 replays either way.
 
@@ -140,18 +144,37 @@ one run varies by about ± 0.04, p from exact McNemar tests over two runs):
 
 | 100 dev starts, one number per training | H-A2A v2b | A2A | A2A-Th | **v5** | v5 `_scene` | v5 `_path` |
 | --- | --- | --- | --- | --- | --- | --- |
-| Stove + Pan, corrected commands, 34 demonstrations | 0.60, 0.61, 0.70 | 0.87, 0.87, 0.84 | 0.91, 0.83, 0.83 | 0.86, 0.92, 0.84 | 0.87, 0.91, 0.76 | 0.82, 0.89, 0.82 |
+| Stove + Pan (`stove_pan_firm`), 42 demonstrations | 0.72, 0.57 | 0.86, 0.84, 0.91 | 0.86, 0.85, 0.91 | 0.89, 0.88, 0.93 | 0.88, 0.90, 0.88 | 0.86, 0.83, 0.89 |
+| the same with new object positions, 209 episodes | | 0.98, 0.92, 0.92 | 0.97, 0.92, 0.91 | 0.98, 0.97, 0.90 | 0.96, 0.99, 0.91 | 0.75, 0.93, 0.93 |
+| Stove + Pan with the first finger contact, 34 demonstrations | 0.60, 0.61, 0.70 | 0.87, 0.87, 0.84 | 0.91, 0.83, 0.83 | 0.86, 0.92, 0.84 | 0.87, 0.91, 0.76 | 0.82, 0.89, 0.82 |
 | Bowl, recorded commands, 36 demonstrations | 0.84 | 0.84, 0.82 | 0.92, 0.97 | 0.95, 0.96 | 0.87, 0.92 | 0.49, 0.75 |
 | Bowl, corrected commands, the same 36 | 0.94 | 0.97, 0.95 | 0.97, 0.93 | 0.97, 0.98 | 0.96, 0.99 | 1.00, 0.93 |
+| Stack Cube, stored commands, 300 demonstrations, 22,500 steps | 0.81 | 0.80, 0.86 | 0.81, 0.86 | 0.80, 0.86 | 0.80, 0.83 | 0.77, 0.85 |
 
-Means on Stove + Pan: 0.64 for v2b, 0.86 for A2A, 0.86 for A2A-Th, 0.87 for v5. The v2b values on Bowl come from all demonstrations of a
-version (37 and 47), the others from the shared 36. In the first two runs of the first two rows the v5 network was fitted on the finished
-arm, in the others together with it; the arm is the same either way. So v5 repairs the event head, does better than A2A when the commands
-are lost and as well as A2A when they are right. It is as good as A2A-Th, not better; on lost commands both rest on the same 0.02 m rule,
-which A2A-Th applies to its output and v5 to the labels of its gripper network.
+Means on `stove_pan_firm`: 0.65 for v2b, 0.87 for A2A, 0.87 for A2A-Th, 0.90 for v5; with new object positions 0.94, 0.93 and 0.95 for the
+last three. The differences between these three are within chance (same starts, three trainings, exact McNemar tests of v5 against the
+other two: p = 0.14 to 0.68). The v2b values on Bowl come from all demonstrations of a version (37 and 47), the others from the shared 36.
+In the first two runs with the first finger contact and on Bowl with recorded commands, the v5 network was fitted on the finished arm, in
+all others together with it; the arm is the same either way. So v5 repairs the event head, does better than A2A when the commands are lost
+and as well as A2A when they are right. It is as good as A2A-Th, not better; on lost commands both rest on the same 0.02 m rule, which
+A2A-Th applies to its output and v5 to the labels of its gripper network.
 
-What remains on Stove + Pan is not the gripper: in most failures of every method the hand reaches the pan a few centimetres off and tips it,
-or the pan slips. New object positions (`--moved 4`) aim at that. Tried and dropped: executing fewer than 8 steps before the next
+Two separate things go wrong on Stove + Pan: a finger comes down on the handle and tips the pan before the grasp, or the lifted pan hangs
+down and knocks over the moka pot. The finger contact cures the second, new object positions (`--moved 4`) reduce the first, and only both
+together raise the success. A2A and A2A-Th, three trainings, 600 rollouts per row (both share the arm, so these are three independent runs,
+not six; the contact named holds for training data and evaluation):
+
+| Stove + Pan | success | pan tipped before the grasp | never lifted | moka pot knocked over after the grasp | other |
+| --- | --- | --- | --- | --- | --- |
+| first finger contact, 34 demonstrations | 0.86 | 48 | 1 | 36 | 0 |
+| the same with new object positions, 161 episodes | 0.88 | 32 | 2 | 38 | 0 |
+| `stove_pan_firm`, 42 demonstrations | 0.87 | 46 | 14 | 12 | 5 |
+| the same with new object positions, 209 episodes | 0.94 | 24 | 3 | 8 | 3 |
+
+The hard starts are those with the pan close to the moka pot. In the quarter of the starts with the smallest gap the success is 0.73 with 42
+demonstrations and 0.87 with new object positions, in the quarter with the largest gap 0.96 with both.
+
+Tried and dropped: executing fewer than 8 steps before the next
 prediction (A2A 0.74 with 4 steps, 0.54 with 2, against 0.83 with 8), and noise on the history as in A2A-Noise (no clear gain).
 
 ## Status of the first stage (2026-12-23)
@@ -295,7 +318,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 136 passed
+python -m pytest tests -q                         # 141 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):

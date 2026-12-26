@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,7 @@ from task_sim import ROOT, SPECS
 
 HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
+POLL = 20  # seconds between two looks at a running training
 
 # The experiments of the report, one plan per team member. Bowl compares the two versions of the gripper commands on the same
 # demonstrations; Stove + Pan compares the demonstrations alone with additional episodes at new object positions, both with fingers
@@ -61,18 +63,54 @@ V5_EVALUATIONS = [(f"_{x}", ["--gripper_output", x]) for x in ("full", "scene", 
 EVALUATIONS = {"a2a": A2A_EVALUATIONS, "a2a_os": A2A_EVALUATIONS, "a2a_noise": A2A_EVALUATIONS, "h_a2a_v5": V5_EVALUATIONS}
 
 
-def sh(cmd, log=None, env=None):
-    """Run a command, output to a log file; on failure show the end of the log and stop."""
+def sh(cmd, log=None, env=None, watch=None):
+    """Run a command, output to a log file; on failure show the end of the log and stop. watch() is called every POLL seconds meanwhile."""
     env = {**os.environ, "PYTHONPATH": str(ROOT), "HYDRA_FULL_ERROR": "1", "MUJOCO_GL": os.environ.get("MUJOCO_GL", "egl"), **(env or {})}
     if log is None:
         subprocess.run(cmd, check=True, cwd=ROOT, env=env)
         return
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as f:
-        code = subprocess.run(cmd, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
+        p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT)
+        try:
+            while (code := p.poll()) is None:
+                try:
+                    p.wait(timeout=POLL)
+                except subprocess.TimeoutExpired:
+                    if watch:
+                        watch()
+        except BaseException:  # an interrupted session takes the command with it
+            p.kill()
+            p.wait()
+            raise
     if code:
         print("".join(open(log, errors="replace").readlines()[-30:]))
         sys.exit(f"FAILED ({code}): {' '.join(map(str, cmd))}\nfull log: {log}")
+
+
+class Progress:
+    """Every few epochs one line on how far a running training is, read from the step log that the training writes."""
+
+    def __init__(self, log: pathlib.Path, epochs: int, every: int = 10):
+        self.log, self.epochs, self.every, self.shown, self.start = log, epochs, every, 0, None
+
+    def finished_epochs(self):
+        if not self.log.exists():
+            return None
+        with open(self.log, "rb") as f:
+            f.seek(max(0, self.log.stat().st_size - 2000))
+            found = re.findall(rb'"epoch": (\d+)', f.read())
+        return int(found[-1]) if found else None
+
+    def __call__(self):
+        n = self.finished_epochs()
+        if n is None:
+            return
+        self.start = self.start or time.time()  # the first step, so that loading the data does not count
+        if n // self.every > self.shown // self.every:
+            self.shown = n
+            left = (time.time() - self.start) / n * (self.epochs - n) / 60
+            print(f"   {time.strftime('%H:%M')} epoch {n} of {self.epochs}, about {left:.0f} min left", flush=True)
 
 
 def store_copy(src: pathlib.Path, dst: pathlib.Path):
@@ -188,7 +226,9 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path:
     log = out / "train.log"
     t0 = time.time()
     print(f"== train {args.data} {method} seed {seed} ({time.strftime('%H:%M')}), log: {log}", flush=True)
-    sh(train_command(task, zarr, seed, args.epochs, out, args), log, {"policy_name": method})
+    steps = out / "logs.json.txt"
+    steps.unlink(missing_ok=True)  # of a training that was cut off
+    sh(train_command(task, zarr, seed, args.epochs, out, args), log, {"policy_name": method}, watch=Progress(steps, args.epochs))
     full = out / "checkpoints" / f"{args.epochs}.ckpt"
     slim_checkpoint(full, local)
     full.unlink()

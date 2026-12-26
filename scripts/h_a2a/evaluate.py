@@ -257,8 +257,11 @@ def grip_point_fn(body_names):
     return (lambda body_state: body_state[0, idx, :3].mean(0).cpu().numpy()), label
 
 
-def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, want_video, grasped=BOWL, target=PLATE, needs_release=True):
-    """grasped / target: object names logged as "bowl" / "plate" (other tasks reuse the same metrics)."""
+def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, want_video, grasped=BOWL, target=PLATE, needs_release=True, poses=()):
+    """
+    grasped / target: object names logged as "bowl" / "plate" (other tasks reuse the same metrics).
+    poses: names of objects whose position and orientation (w, x, y, z) are also logged at every step, (T, objects, 7).
+    """
     import torch
 
     sync = torch.cuda.synchronize if (torch.cuda.is_available() and "cuda" in args.device) else (lambda: None)
@@ -266,7 +269,7 @@ def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, 
     policy_runner.reset()
     grip_fn = args._grip_fn
     T = args.max_step
-    log = {k: [] for k in ("cmd", "qpos", "bowl", "plate", "grip", "checker", "release_aware", "policy_ms", "sim_ms", "replan")}
+    log = {k: [] for k in ("cmd", "qpos", "bowl", "plate", "grip", "checker", "release_aware", "policy_ms", "sim_ms", "replan", *(["poses"] if poses else []))}
     frames = []
     closed_once, run = False, 0
     for step in range(T):
@@ -295,6 +298,8 @@ def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, 
         log["bowl"].append(obs.objects[grasped].root_state[0, :3].cpu().numpy())
         log["plate"].append(obs.objects[target].root_state[0, :3].cpu().numpy())
         log["grip"].append(grip_fn(rs_after.body_state))
+        if poses:
+            log["poses"].append([obs.objects[o].root_state[0, :7].cpu().numpy() for o in poses])
         log["checker"].append(chk)
         log["release_aware"].append(ra)
         log["policy_ms"].append((t1 - t0) * 1e3)

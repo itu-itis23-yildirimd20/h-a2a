@@ -2,6 +2,7 @@
 
 import pathlib
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -117,3 +118,49 @@ def test_k_from_chunk_matches_event_labels():
         k_true, b_prev = event_labels(acts, n_obs_steps=8, chunk=8, finger_idx=0)
         b_chunk = (acts[:, 7:15, 0] < 0.02).long()
         assert torch.equal(D.k_from_chunk(b_chunk, b_prev.long()), k_true)
+
+
+class FakeEnv:
+    """Two objects; the bowl moves 1 cm up per step, the third step reaches the goal with open fingers."""
+
+    def obs(self):
+        pose = lambda *xyz: SimpleNamespace(root_state=torch.tensor([[*xyz, 1.0, 0, 0, 0, *[0.0] * 6]]))  # noqa: E731
+        q = torch.zeros(1, 9)
+        q[0, :2] = 0.04
+        return SimpleNamespace(
+            robots={E.ROBOT: SimpleNamespace(joint_pos=q, body_state=None)},
+            objects={E.BOWL: pose(0, 0, 0.01 * self.t), E.PLATE: pose(0.5, 0, 0)},
+            cameras={"camera0": SimpleNamespace(rgb=torch.zeros(1, 4, 4, 3, dtype=torch.uint8))},
+        )
+
+    def reset(self, states):
+        self.t = 0
+        return self.obs(), None
+
+    def step(self, action):
+        self.t += 1
+        return self.obs(), None, [self.t >= 3], None, None
+
+
+class FakeRunner:
+    """Closes the fingers in the first step only."""
+
+    def reset(self):
+        self.action_cache, self.n = [], 0
+
+    def get_action(self, obs):
+        self.n += 1
+        return [{E.ROBOT: {"dof_pos_target": {j: 0.0 if self.n == 1 else 0.04 for j in JOINTS}}}]
+
+
+@pytest.mark.parametrize("names", [(), (E.BOWL, E.PLATE)])
+def test_rollout_logs_the_poses_that_are_asked_for(names):
+    args = SimpleNamespace(max_step=20, settle_steps=2, device="cpu", gripper_threshold=False, _grip_fn=lambda body: np.zeros(3))
+    log, frames = E.run_episode(FakeEnv(), FakeRunner(), None, JOINTS, FC, args, False, poses=names)
+    assert len(log["cmd"]) == 4 and log["release_aware"].tolist() == [False, False, True, True] and frames == []
+    assert ("poses" in log) == bool(names)
+    if names:
+        assert log["poses"].shape == (4, 2, 7) and log["poses"].dtype == np.float32
+        np.testing.assert_allclose(log["poses"][:, 0, 2], [0.01, 0.02, 0.03, 0.04])
+        np.testing.assert_allclose(log["poses"][:, 0, :3], log["bowl"])
+    assert E.episode_metrics(log, FC, 2)["success_release_aware"]
