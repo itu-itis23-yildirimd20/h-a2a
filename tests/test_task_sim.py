@@ -180,7 +180,7 @@ def test_finger_contacts_resist_twisting_only_where_the_task_says_so():
         <body name="chefmate_8_frypan/object"><geom size="0.01"/></body></worldbody></mujoco>""")
     set_finger_condim(model, 4)
     assert model.geom_condim.tolist() == [4, 4, 3]
-    assert {key: spec.finger_condim for key, spec in SPECS.items()} == {"bowl": 3, "stove_pan": 3, "stack_cube": 3, "stack_cube_300": 3, "stove_pan_firm": 4}
+    assert {key: spec.finger_condim for key, spec in SPECS.items()} == {"bowl": 3, "stove_pan": 3, "stack_cube": 3, "stack_cube_300": 3, "stack_cube_600": 3, "stove_pan_firm": 4}
     # the same demonstrations and unseen starts as before
     assert state_file(SPECS["stove_pan_firm"], "demos") == state_file(SPECS["stove_pan"], "demos")
 

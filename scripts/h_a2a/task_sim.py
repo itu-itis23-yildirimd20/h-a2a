@@ -94,6 +94,9 @@ SPECS = {
 # The cubes start anywhere in a 35 x 50 cm area. In the state-based study A2A reaches 0.70 on the 99 starts it was trained on but
 # 0.17 on new ones, and 0.40 on new ones with 300 demonstrations (one seed each).
 SPECS["stack_cube_300"] = replace(SPECS["stack_cube"], key="stack_cube_300", demos=(0, 300))
+# 600 demonstrations (0-599) for the cubes that start anywhere in a 35 x 50 cm area. The dev states come from demonstrations 800-899 and the
+# test states from 900-999, so no evaluation start is in the training data.
+SPECS["stack_cube_600"] = replace(SPECS["stack_cube"], key="stack_cube_600", demos=(0, 600))
 
 # In RoboVerse the pan turns in the hand: it hangs 25 degrees down where LIBERO recorded 9, and the moka pot is knocked over in 28 of
 # 50 replays (LIBERO: 2). The LIBERO objects have a friction against twisting, but it has no effect with contact dimension 3. With 4 the

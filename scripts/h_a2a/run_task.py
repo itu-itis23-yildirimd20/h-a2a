@@ -54,7 +54,7 @@ POLL = 20  # seconds between two looks at a running training
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
 PLANS = {
     "bowl": [{"task": "bowl", "gripper": "recorded", "common": "motion"}, {"task": "bowl", "gripper": "motion", "common": "recorded"}],
-    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
+    "stack_cube": [{"task": "stack_cube_600", "epochs": 90}],
     "stove_pan": [{"task": "stove_pan_firm"}, {"task": "stove_pan_firm", "moved": 4}],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
