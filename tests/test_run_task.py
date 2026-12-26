@@ -3,6 +3,7 @@
 import json
 import pathlib
 import sys
+import threading
 
 import numpy as np
 import pytest
@@ -99,7 +100,7 @@ def test_one_training_of_v5_is_evaluated_as_five_policies(queue):
 @pytest.mark.parametrize("task, arm", [("bowl", ["h_a2a_v5_flow"]), ("stove_pan_firm", [])])  # Stove + Pan has two grasps
 def test_hand_and_arm_by_themselves(queue, task, arm):
     go, trained, evaluated, _ = queue
-    go("--task", task, "--methods", "h_a2a_v5", "h_a2a_v2b", "--seeds", "3", "--alone")
+    go("--task", task, "--methods", "h_a2a_v5", "h_a2a_v2b", "--seeds", "3", "--alone", "hand", "arm")
     tried = {part: [e.split()[0] for _, e, _ in evaluated if e.endswith(f"{part} alone")] for part in ("hand", "arm")}
     assert tried["hand"] == ["h_a2a_v5_full", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b"]
     assert tried["arm"] == arm and len(trained) == 2 and len(evaluated) == 7 + 5 + len(arm)
@@ -125,15 +126,54 @@ def test_a_part_of_a_plan_can_ask_for_fewer_seeds_and_methods(queue):
     assert {d for d, _, _ in evaluated} == {"stack_cube_300_lost_90ep"}
 
 
+HANDS = [f"h_a2a_v5_{x}" for x in ("full", "flow", "flow_th", "flow_motion")]
+
+
+@pytest.mark.parametrize("overlap", [[], ["--overlap"]])
+def test_the_hand_check_trains_every_task_once_and_tries_the_hands_first(queue, overlap):
+    go, trained, evaluated, _ = queue
+    go("--plan", "hand_check", "--split", "dev", "--alone", "hand", *overlap)  # asked for: all methods, seeds 0 to 4
+    data = ["h_a2a_bowl_recorded_common_motionlabels_motion", "stove_pan_firm_motion_lost", "stack_cube_300_motion_lost"]
+    assert trained == [(d, "30", "h_a2a_v5", "0") for d in data]
+    names = ["bowl_recorded_common_motionlabels", "stove_pan_firm_lost", "stack_cube_300_lost"]
+    assert [(d, e.split()[0], e.endswith("hand alone")) for d, e, _ in evaluated] == [(d, h, alone) for d in names for alone in (True, False) for h in HANDS]
+    assert [ckpt for _, _, ckpt in evaluated] == [str(t) for t in trained for _ in range(8)]  # every rollout uses the training of its own data
+
+
+def test_overlap_trains_while_the_last_training_is_tried_out(queue, monkeypatch):
+    """The second training starts although the rollouts of the first are not finished; an error in them still ends the run."""
+    go, trained, evaluated, _ = queue
+    second, train = threading.Event(), run_task.train
+
+    def fake_train(task, *args):
+        if trained:
+            second.set()
+        return train(task, *args)
+
+    def fake_evaluate(task, name, *args):
+        assert second.wait(10), "the second training waits for the rollouts of the first"
+        if name.endswith("_motion"):
+            sys.exit("FAILED")
+
+    monkeypatch.setattr(run_task, "train", fake_train)
+    monkeypatch.setattr(run_task, "evaluate", fake_evaluate)
+    with pytest.raises(SystemExit, match="FAILED"):
+        go("--plan", "hand_check", "--overlap")
+    assert len(trained) >= 2
+
+
 def test_preflight_tries_every_policy_of_every_part(queue):
     go, trained, evaluated, store = queue
     whole = ["h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b"]
     go("--plan", "bowl", "--seeds", "0", "--preflight")
     assert sorted(n for _, n, _ in evaluated) == sorted([f"eval_{x}" for x in whole] * 2)
     evaluated.clear()
-    go("--plan", "stack_cube", "--seeds", "0", "--preflight", "--alone")
+    go("--plan", "stack_cube", "--seeds", "0", "--preflight", "--alone", "hand", "arm")
     hands = [x + "_hand" for x in whole if x not in ("h_a2a_v5_scene", "h_a2a_v5_path")]
     assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in [*whole, *hands, "h_a2a_v5_flow_arm"])
+    evaluated.clear()
+    go("--plan", "hand_check", "--preflight", "--alone", "hand", "--overlap")  # the data of the other parts come later
+    assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}{part}" for x in HANDS for part in ("", "_hand"))
     assert not store.exists()  # nothing of the check counts as a result
 
 
