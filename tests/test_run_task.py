@@ -54,7 +54,7 @@ def queue(tmp_path, monkeypatch):
         trained.append((pathlib.Path(option["zarr_path"]).stem, option["num_epochs"], env["policy_name"], option["seed"]))
         (out / "checkpoints").mkdir(parents=True, exist_ok=True)
         (out / "checkpoints" / f"{option['num_epochs']}.ckpt").write_text(str(trained[-1]))
-        log.write_text("log")
+        log.write_text("Training epoch 0: 98%| 59/60 [00:12<00:00, 4.90it/s, loss=0.1]")
 
     monkeypatch.setattr(run_task, "ROOT", tmp_path / "repo")
     monkeypatch.setattr(run_task, "sh", fake_sh)
@@ -112,6 +112,17 @@ def test_preflight_tries_every_policy_of_every_part(queue):
     names = [f"eval_{x}" for x in ("h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v2b")]
     assert sorted(n for _, n, _ in evaluated) == sorted(names * 2)
     assert not store.exists()  # nothing of the check counts as a result
+
+
+def test_speed_is_read_from_the_progress_bar(tmp_path):
+    log = tmp_path / "train.log"
+    bar = ["Training epoch 0:   1%| | 1/60 [00:17<43:31, 17.07s/it, loss=4.21]", "Training epoch 0:  90%|█████████ | 54/60 [00:27<00:01, 4.00it/s, loss=0.17]"]
+    log.write_text("\r".join([*bar, "Validation epoch 0:  50%|█████ | 1/2 [00:00<00:00, 9.00it/s]"]) + "\n")
+    assert run_task.seconds_per_step(log) == 0.25
+    log.write_text(bar[0])
+    assert run_task.seconds_per_step(log) == 17.07
+    log.write_text("Training epoch 0:   0%| | 0/60 [00:00<?, ?it/s]")
+    assert np.isnan(run_task.seconds_per_step(log))
 
 
 TRAINING = """

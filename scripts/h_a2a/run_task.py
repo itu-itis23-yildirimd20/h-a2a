@@ -239,17 +239,24 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path:
     return local
 
 
+def seconds_per_step(log: pathlib.Path) -> float:
+    """Speed at the end of a training's progress bar. The slow first steps, which read the data, count little there."""
+    found = re.findall(r"Training epoch[^\r\n]*?([\d.]+)(it/s|s/it)", log.read_text(errors="replace"))
+    if not found:
+        return float("nan")  # an unknown speed must not stop the training
+    rate, unit = found[-1]
+    return 1 / float(rate) if unit == "it/s" else float(rate)
+
+
 def preflight(task, methods, zarr, args):
     """Train every method for a moment and roll each of its policies out once, so that errors show up in minutes; estimate the time."""
     tmp = ROOT / "il_outputs" / "multi" / "preflight"
     shutil.rmtree(tmp, ignore_errors=True)
-    wall = {}
     for method in methods:
-        for steps in (10, 50):
-            t0 = time.time()
-            sh(train_command(task, zarr, 0, 1, tmp / method, args, [f"train_config.training_params.max_train_steps={steps * args.micro}", "train_config.training_params.max_val_steps=2"]), tmp / f"{method}.log", {"policy_name": method})
-            wall[steps] = time.time() - t0
-        per_step = (wall[50] - wall[10]) / 40
+        log = tmp / f"{method}.log"
+        short = [f"train_config.training_params.max_train_steps={60 * args.micro}", "train_config.training_params.max_val_steps=2"]
+        sh(train_command(task, zarr, 0, 1, tmp / method, args, short), log, {"policy_name": method})
+        per_step = seconds_per_step(log) * args.micro
         hours = per_step * 250 * args.epochs / 3600
         print(f"== preflight {method}: {per_step:.2f} s per step, about {hours:.1f} h per training, {hours * len(args.seeds):.1f} h for {len(args.seeds)} seeds", flush=True)
     policies = [(method, suffix, options) for method in methods for suffix, options in EVALUATIONS.get(method, [("", [])])]
