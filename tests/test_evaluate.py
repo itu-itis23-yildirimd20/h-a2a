@@ -164,3 +164,21 @@ def test_rollout_logs_the_poses_that_are_asked_for(names):
         np.testing.assert_allclose(log["poses"][:, 0, 2], [0.01, 0.02, 0.03, 0.04])
         np.testing.assert_allclose(log["poses"][:, 0, :3], log["bowl"])
     assert E.episode_metrics(log, FC, 2)["success_release_aware"]
+
+
+def test_the_motion_rule_closes_on_an_object_that_is_wider_than_the_threshold():
+    """The policy predicts finger positions that stop at 26 mm: a hand that follows them presses weakly, and the 0.02 m rule never closes."""
+    opening = [40, 40, 39, 36, 30, *[26] * 8, 27, 31, 38, 40, 40]
+
+    class Positions(FakeRunner):
+        def get_action(self, obs):
+            self.n += 1
+            return [{E.ROBOT: {"dof_pos_target": {j: opening[self.n - 1] / 1000 for j in JOINTS}}}]
+
+    def fingers(**rule):
+        args = SimpleNamespace(**{"max_step": len(opening), "settle_steps": 99, "device": "cpu", "gripper_threshold": False, "gripper_motion": False, "_grip_fn": lambda body: np.zeros(3), **rule})
+        return E.run_episode(FakeEnv(), Positions(), None, JOINTS, FC, args, False)[0]["cmd"][:, FC]
+
+    np.testing.assert_allclose(fingers(), np.repeat(np.array(opening)[:, None] / 1000, 2, 1), atol=1e-7)
+    np.testing.assert_allclose(fingers(gripper_threshold=True), 0.04)
+    np.testing.assert_allclose(fingers(gripper_motion=True)[:, 0], [0.04] * 3 + [0.0] * 11 + [0.04] * 4)

@@ -34,10 +34,39 @@ from .labels import CLOSED_VALUE, OPEN_VALUE, THRESHOLD
 
 MODES = ("recorded", "threshold", "motion")
 DELTA = 0.003  # 3 mm per finger: above the jitter of a held object, below any deliberate motion
-SETTLE = 6  # steps in which a grasp may spring back, for the labels of H-A2A v5: right on Stack Cube, no change on Bowl, 16 of 12,091 steps on Stove + Pan
+MARGIN = 0.001  # extra opening needed for a release, so that a settling grasp is not read as one
+SETTLE = 6  # steps in which a grasp may spring back, for the labels of H-A2A v5 and for A2A-M: right on Stack Cube, no change on Bowl, 16 of 12,091 steps on Stove + Pan
 
 
-def commands_from_motion(opening: np.ndarray, delta: float = DELTA, release_margin: float = 0.001, settle: int = 0) -> np.ndarray:
+class MotionRule:
+    """
+    The motion rule, one step at a time: finger opening in metres -> 1 = closed. For recorded fingers (commands_from_motion) and for finger
+    targets that a policy predicts while it runs (A2A-M, the counterpart of A2A-Th for objects of any width).
+    """
+
+    def __init__(self, delta: float = DELTA, release_margin: float = MARGIN, settle: int = SETTLE):
+        self.delta, self.release, self.settle = delta, delta + release_margin, settle
+        self.reset()
+
+    def reset(self):
+        self.closed, self.since, self.t, self.ref = 0, 0, 0, None
+
+    def __call__(self, opening: float) -> int:
+        w = float(opening)
+        self.ref = w if self.ref is None else self.ref
+        if self.closed:
+            self.ref = w if self.t - self.since <= self.settle else min(self.ref, w)
+            if w - self.ref > self.release:
+                self.closed, self.ref = 0, w
+        else:
+            self.ref = max(self.ref, w)
+            if self.ref - w > self.delta:
+                self.closed, self.since, self.ref = 1, self.t, w
+        self.t += 1
+        return self.closed
+
+
+def commands_from_motion(opening: np.ndarray, delta: float = DELTA, release_margin: float = MARGIN, settle: int = 0) -> np.ndarray:
     """
     Args:
         opening: (T,) finger opening per finger in metres (mean of the absolute targets of both fingers)
@@ -49,19 +78,8 @@ def commands_from_motion(opening: np.ndarray, delta: float = DELTA, release_marg
     """
     w = np.asarray(opening, dtype=np.float64)
     assert w.ndim == 1
-    b = np.zeros(len(w), dtype=np.int64)
-    closed, since, ref = 0, 0, (w[0] if len(w) else 0.0)
-    for t in range(len(w)):
-        if closed:
-            ref = w[t] if t - since <= settle else min(ref, w[t])
-            if w[t] - ref > delta + release_margin:
-                closed, ref = 0, w[t]
-        else:
-            ref = max(ref, w[t])
-            if ref - w[t] > delta:
-                closed, since, ref = 1, t, w[t]
-        b[t] = closed
-    return b
+    rule = MotionRule(delta, release_margin, settle)
+    return np.array([rule(x) for x in w], dtype=np.int64)
 
 
 def recover_commands(fingers: np.ndarray, mode: str, delta: float = DELTA, settle: int = 0) -> np.ndarray:

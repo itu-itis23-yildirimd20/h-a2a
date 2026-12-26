@@ -67,6 +67,17 @@ def threshold_gripper(action_dict_list, joint_names_sorted):
     return action_dict_list
 
 
+def motion_gripper(action_dict_list, joint_names_sorted, rule):
+    """A2A-M: close and open the hand when the predicted finger targets start to move (rule: gripper_commands.MotionRule), one environment."""
+    fingers = [jn for jn in joint_names_sorted if "finger" in jn]
+    (d,) = action_dict_list
+    tgt = d[ROBOT]["dof_pos_target"]
+    v = CLOSED_VALUE if rule(np.mean([abs(float(tgt[jn])) for jn in fingers])) else OPEN_VALUE
+    for jn in fingers:
+        tgt[jn] = v
+    return action_dict_list
+
+
 def release_aware(checker: bool, closed_once: bool, fingers_measured) -> bool:
     return bool(checker and closed_once and np.all(np.abs(np.asarray(fingers_measured)) >= OPEN_MEASURED))
 
@@ -264,6 +275,9 @@ def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, 
     """
     import torch
 
+    from roboverse_learn.il.policies.h_a2a.gripper_commands import MotionRule
+
+    rule = MotionRule() if getattr(args, "gripper_motion", False) else None
     sync = torch.cuda.synchronize if (torch.cuda.is_available() and "cuda" in args.device) else (lambda: None)
     obs, _ = env.reset(states=[init_state])
     policy_runner.reset()
@@ -282,6 +296,8 @@ def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, 
         action = policy_runner.get_action({"rgb": obs.cameras["camera0"].rgb, "joint_qpos": rs.joint_pos})
         if args.gripper_threshold:
             action = threshold_gripper(action, joint_names)
+        elif rule:
+            action = motion_gripper(action, joint_names, rule)
         sync()
         t1 = time.perf_counter()
         obs, _, success, _, _ = env.step(action)

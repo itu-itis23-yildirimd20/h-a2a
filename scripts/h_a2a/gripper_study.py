@@ -158,7 +158,7 @@ def main():
         if h in res:
             continue
         t0 = time.time()
-        res[h] = study.evaluate(Policy(arm, fit(h, x, a.seed)), spec, env, init[i0:i1][: a.episodes], False, spec.max_step)
+        res[h] = study.evaluate(Policy(arm, fit(h, x, a.seed)), spec, env, init[i0:i1][: a.episodes], None, spec.max_step)
         out.write_text(json.dumps(res))
         print(f"{a.task} {name} {h}: {res[h]['success']:.2f} {res[h]['failures']} closes {res[h]['closes']:.2f} ({time.time() - t0:.0f}s)", flush=True)
     os._exit(0)  # metasim handlers can hang on close

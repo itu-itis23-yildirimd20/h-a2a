@@ -3,8 +3,9 @@ Closed-loop image evaluation for any task of task_sim.py. Same protocol, logs an
 "bowl" / "plate" in the logs stand for the task's grasped object and target.
 
     python scripts/h_a2a/evaluate_task.py --task stack_cube --ckpt <ckpt> --split test --out eval_outputs/multi/stack_cube/a2a/seed0/test
-    ... --gripper_threshold          A2A-Th
-    ... --gripper_output flow        the A2A inside an H-A2A v5 checkpoint (with --gripper_threshold: its A2A-Th)
+    ... --gripper_threshold          A2A-Th: closed iff the predicted finger target is below 0.02 m
+    ... --gripper_motion             A2A-M: closes and opens when the predicted finger targets start to move, for objects of any width
+    ... --gripper_output flow        the A2A inside an H-A2A v5 checkpoint (with --gripper_threshold: its A2A-Th, with --gripper_motion: its A2A-M)
     ... --episodes 0:25              part of the states (several processes may share one --out)
 
 Success: the task checker holds after a commanded close and, where the task ends with a release, both measured fingers are
@@ -42,7 +43,9 @@ def main():
     ap.add_argument("--episodes", help="a:b, positions within the split (default: all)")
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--settle_steps", type=int, default=10)
-    ap.add_argument("--gripper_threshold", action="store_true")
+    rule = ap.add_mutually_exclusive_group()
+    rule.add_argument("--gripper_threshold", action="store_true")
+    rule.add_argument("--gripper_motion", action="store_true")
     ap.add_argument("--gripper_output", choices=["full", "scene", "path", "flow"], help="h_a2a_v5: which of its networks moves the fingers (h_a2a_v5_policy.py)")
     ap.add_argument("--video_every", type=int, default=0)
     ap.add_argument("--device", default="cuda:0")

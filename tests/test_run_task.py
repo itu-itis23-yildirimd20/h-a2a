@@ -88,9 +88,9 @@ def test_one_training_of_v5_is_evaluated_as_five_policies(queue):
     assert [m for _, _, m, _ in trained] == ["h_a2a_v5", "h_a2a_v2b"]
     assert [e for _, e, _ in evaluated] == [
         *(f"h_a2a_v5_{x} --gripper_output {x}" for x in ("full", "scene", "path", "flow")),
-        "h_a2a_v5_flow_th --gripper_output flow --gripper_threshold", "h_a2a_v2b",
+        "h_a2a_v5_flow_th --gripper_output flow --gripper_threshold", "h_a2a_v5_flow_motion --gripper_output flow --gripper_motion", "h_a2a_v2b",
     ]
-    assert len({ckpt for _, _, ckpt in evaluated[:5]}) == 1
+    assert len({ckpt for _, _, ckpt in evaluated[:6]}) == 1
 
 
 def test_plans_run_every_part_seed_by_seed(queue):
@@ -98,7 +98,7 @@ def test_plans_run_every_part_seed_by_seed(queue):
     go("--plan", "bowl", "--seeds", "0", "1")
     assert [(m, s) for _, _, m, s in trained] == [(m, s) for s in "01" for _ in range(2) for m in ("h_a2a_v5", "h_a2a_v2b")]
     assert [d for d, _, _, _ in trained[:4]] == ["bowl_motion"] * 2 + ["bowl_motion_lost"] * 2
-    assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 6
+    assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 7
     go("--plan", "stove_pan", "--seeds", "0", "--methods", "h_a2a_v5")
     assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0"), ("stove_pan_firm_motion_lost", "30", "h_a2a_v5", "0")]
     go("--plan", "stack_cube", "--seeds", "0", "--methods", "a2a")
@@ -109,7 +109,7 @@ def test_plans_run_every_part_seed_by_seed(queue):
 def test_preflight_tries_every_policy_of_every_part(queue):
     go, trained, evaluated, store = queue
     go("--plan", "stove_pan", "--seeds", "0", "--preflight")
-    names = [f"eval_{x}" for x in ("h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v2b")]
+    names = [f"eval_{x}" for x in ("h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b")]
     assert sorted(n for _, n, _ in evaluated) == sorted(names * 2)
     assert not store.exists()  # nothing of the check counts as a result
 

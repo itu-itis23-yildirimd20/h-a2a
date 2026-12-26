@@ -223,16 +223,24 @@ class ChunkActor:
     """
     Observe every step, predict 8 actions, execute the first `execute` of them (8 = as in the image evaluation), predict again.
     cut_at_switch: stop a chunk just before a predicted gripper switch, so that a switch is always decided on a fresh observation.
+    fingers: what happens to the predicted finger targets. None = executed as they are, "th" = the 0.02 m rule (A2A-Th), "motion" = the
+    motion rule of gripper_commands.py, which closes and opens the hand when the predicted targets start to move (A2A-M).
     """
 
     stop_on_success = True
 
-    def __init__(self, policy, threshold, execute=H, cut_at_switch=False):
-        self.policy, self.threshold, self.execute, self.cut = policy, threshold, execute, cut_at_switch
+    def __init__(self, policy, fingers=None, execute=H, cut_at_switch=False):
+        from roboverse_learn.il.policies.h_a2a.gripper_commands import MotionRule
+
+        assert fingers in (None, "th", "motion") and not (fingers == "motion" and cut_at_switch), (fingers, cut_at_switch)
+        self.policy, self.threshold, self.execute, self.cut = policy, fingers == "th", execute, cut_at_switch
+        self.rule = MotionRule() if fingers == "motion" else None
         self.wants_prev = hasattr(policy, "_get_b_prev")  # event heads need the last command that was really executed
 
     def reset(self):
         self.hist, self.cache, self.last = [], [], 0.04
+        if self.rule:
+            self.rule.reset()
         if hasattr(self.policy, "reset"):
             self.policy.reset()
 
@@ -259,6 +267,8 @@ class ChunkActor:
                     n = min(n, int(switch[0]))
             self.cache = list(a[:n])
         a = self.cache.pop(0)
+        if self.rule:
+            a[:2] = 0.0 if self.rule(np.abs(a[:2]).mean()) else 0.04
         self.last = a[0]
         return a
 
@@ -275,8 +285,8 @@ def diagnose(log, spec):
     return {"ok": bool(ok), "stable": bool(len(log["chk"]) >= SETTLE and log["chk"][-SETTLE:].all()), "failure": kind, "closes": closes, "steps": len(c)}
 
 
-def evaluate(policy, spec, env, init, threshold, max_step, log_file=None, **execution):
-    actor = ChunkActor(policy, threshold, **execution)
+def evaluate(policy, spec, env, init, fingers, max_step, log_file=None, **execution):
+    actor = ChunkActor(policy, fingers, **execution)
     rows, logs = [], []
     for s in init:
         actor.reset()
@@ -307,8 +317,8 @@ def load_policy(name, path, n_obj, width, overrides):
     return policy.eval()
 
 
-def mode_name(threshold, execute, cut, gripper=None):
-    return ("th" if threshold else gripper or "raw") + (f"@{execute}" if execute != H else "") + ("_cut" if cut else "")
+def mode_name(fingers, execute, cut, gripper=None):
+    return (fingers or gripper or "raw") + (f"@{execute}" if execute != H else "") + ("_cut" if cut else "")
 
 
 def run(a):
@@ -319,10 +329,10 @@ def run(a):
     name = f"{tag}__{a.gripper}__seed{a.seed}"
     out, ckpt = OUT / a.split / a.task / f"{name}.json", OUT / "ckpt" / a.task / f"{name}.pt"
     continuous = a.policy.startswith("a2a") and a.policy != "a2a_bce"
-    grippers = [(False, None)] + [(True, None)] * continuous  # (threshold, gripper_output)
-    if a.policy.startswith("h_a2a_v5"):  # one checkpoint, three gripper networks, A2A ("flow") and A2A-Th ("th")
-        grippers = [(False, "full"), (False, "scene"), (False, "path"), (False, "flow"), (True, "flow")]
-    modes = [(th, n, cut, g) for n in a.execute for cut in ([False, True] if a.cut else [False]) for th, g in grippers if not (th and a.no_th)]
+    grippers = [(None, None)] + [("th", None), ("motion", None)] * continuous  # (fingers of ChunkActor, gripper_output)
+    if a.policy.startswith("h_a2a_v5"):  # one checkpoint, three gripper networks, A2A ("flow"), A2A-Th ("th") and A2A-M ("motion")
+        grippers = [(None, "full"), (None, "scene"), (None, "path"), (None, "flow"), ("th", "flow"), ("motion", "flow")]
+    modes = [(f, n, cut, g) for n in a.execute for cut in ([False, True] if a.cut else [False]) for f, g in grippers if not (f and a.no_th) and not (f == "motion" and cut)]
     res = json.loads(out.read_text()) if out.exists() and not a.overwrite else {}
     modes = [m for m in modes if mode_name(*m) not in res]
     if not modes:
@@ -392,7 +402,7 @@ def main():
             p.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
             p.add_argument("--execute", type=int, nargs="+", default=[H], help="how many of the 8 predicted actions to execute before predicting again")
             p.add_argument("--cut", action="store_true", help="also evaluate with chunks that end just before a predicted gripper switch")
-            p.add_argument("--no_th", action="store_true", help="skip the evaluation with the 0.02 threshold")
+            p.add_argument("--no_th", action="store_true", help="skip the evaluations with the 0.02 threshold and with the motion rule")
             p.add_argument("--threads", type=int, default=1)
             p.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()

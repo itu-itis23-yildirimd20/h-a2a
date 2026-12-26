@@ -45,7 +45,7 @@ def load(stores, split):
 
 def trained(method: str) -> str:
     """Name of the training that a policy comes from: a2a_th -> a2a, h_a2a_v5_flow_th -> h_a2a_v5."""
-    return re.sub(r"(_full|_scene|_path|_flow)?(_th)?$", "", method)
+    return re.sub(r"(_full|_scene|_path|_flow)?(_th|_motion)?$", "", method)
 
 
 def outcomes(by_seed) -> np.ndarray:
@@ -87,8 +87,8 @@ def compare(runs, ref, method):
 
 
 def references(runs):
-    """A2A and A2A-Th, from their own training or from a v5 checkpoint."""
-    return [m for m in runs if m in ("a2a", "a2a_th") or m.endswith(("_flow", "_flow_th"))]
+    """A2A, A2A-Th and A2A-M, from their own training or from a v5 checkpoint."""
+    return [m for m in runs if m in ("a2a", "a2a_th", "a2a_motion") or m.endswith(("_flow", "_flow_th", "_flow_motion"))]
 
 
 def report(data) -> str:

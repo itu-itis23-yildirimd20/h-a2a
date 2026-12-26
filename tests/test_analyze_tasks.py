@@ -69,7 +69,9 @@ def test_data_versions_are_compared_method_by_method(tmp_path):
 
 
 def test_policies_of_one_checkpoint_are_compared_in_pairs(tmp_path):
-    assert [trained(m) for m in ("a2a_th", "h_a2a_v2b", "h_a2a_v5_full", "h_a2a_v5_flow_th", "h_a2a_v5_noise_path")] == ["a2a", "h_a2a_v2b", "h_a2a_v5", "h_a2a_v5", "h_a2a_v5_noise"]
+    methods = {"a2a_th": "a2a", "a2a_motion": "a2a", "h_a2a_v2b": "h_a2a_v2b", "h_a2a_v5_full": "h_a2a_v5", "h_a2a_v5_flow_th": "h_a2a_v5",
+               "h_a2a_v5_flow_motion": "h_a2a_v5", "h_a2a_v5_noise_path": "h_a2a_v5_noise"}
+    assert {m: trained(m) for m in methods} == methods
     for s, k in enumerate((30, 50, 70, 80, 90)):  # the trainings differ a lot, the two policies of each only by 5
         write(tmp_path, "bowl", "h_a2a_v5_flow", s, k)
         write(tmp_path, "bowl", "h_a2a_v5_full", s, k + 5)

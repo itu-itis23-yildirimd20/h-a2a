@@ -25,8 +25,8 @@ class Policy:
 
 def test_arm_from_the_path_and_fingers_from_the_policy():
     path = np.arange(12)[:, None] * np.ones(9)
-    for threshold, closed in ((False, 0.012), (True, 0.0)):
-        actor = OnPath(Policy(), threshold)
+    for fingers, closed in ((None, 0.012), ("th", 0.0), ("motion", 0.0)):
+        actor = OnPath(Policy(), fingers)
         actor.reset()
         actor.path = path
         out = np.stack([actor(np.zeros(9, np.float32), np.zeros(3, np.float32), t) for t in range(16)])

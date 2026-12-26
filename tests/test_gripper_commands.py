@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets, commands_from_motion, episode_commands, positions_as_targets, recover_commands
+from roboverse_learn.il.policies.h_a2a.gripper_commands import SETTLE, MotionRule, command_targets, commands_from_motion, episode_commands, positions_as_targets, recover_commands
 
 
 def demo(width, jitter=0.0, seed=0):
@@ -55,6 +55,15 @@ def test_a_grasp_that_springs_back_is_no_release_after_the_settling_time():
     b = recover_commands(f, "motion", settle=6)
     np.testing.assert_array_equal(np.flatnonzero(np.diff(b)) + 1, [3, 53])
     np.testing.assert_array_equal(command_targets(f, "motion", settle=6)[:, 0] == 0.0, b == 1)
+
+
+def test_the_rule_gives_the_same_answer_while_a_policy_runs():
+    """MotionRule sees one opening at a time and starts anew with every episode."""
+    rule = MotionRule()
+    for width, seed in ((0.012, 0), (0.02, 1), (0.031, 2)):
+        w = demo(width, jitter=0.0005, seed=seed)
+        rule.reset()
+        assert [rule(x) for x in w] == commands_from_motion(w, settle=SETTLE).tolist()
 
 
 def test_episodes_are_read_one_by_one():

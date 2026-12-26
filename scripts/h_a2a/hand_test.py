@@ -87,8 +87,8 @@ class OnPath(study.ChunkActor):
         return a
 
 
-def evaluate(policy, spec, env, paths, threshold=False):
-    actor, rows = OnPath(policy, threshold), []
+def evaluate(policy, spec, env, paths, fingers=None):
+    actor, rows = OnPath(policy, fingers), []
     for x in paths:
         actor.reset()
         actor.path = x["path"]
@@ -110,7 +110,7 @@ def main():
     ap.add_argument("--task", choices=list(SPECS), required=True)
     ap.add_argument("--policy", required=True, help="a policy_config name")
     ap.add_argument("--ckpt", type=pathlib.Path, required=True, help="weights written by state_study.py")
-    ap.add_argument("--modes", nargs="+", default=["full", "flow", "flow_th"], help="gripper outputs of an H-A2A v5 checkpoint; _th thresholds the fingers")
+    ap.add_argument("--modes", nargs="+", default=["full", "flow", "flow_th", "flow_motion"], help="gripper outputs of an H-A2A v5 checkpoint; _th: A2A-Th, _motion: A2A-M")
     ap.add_argument("--split", choices=["dev", "test"], default="dev")
     ap.add_argument("--width", type=int, default=128)
     a = ap.parse_args()
@@ -130,9 +130,10 @@ def main():
         if mode in res:
             continue
         t0 = time.time()
+        output, _, fingers = mode.partition("_")
         if several:
-            policy.gripper_output = mode.removesuffix("_th")
-        res[mode] = evaluate(policy, spec, env, paths, mode.endswith("_th"))
+            policy.gripper_output = output
+        res[mode] = evaluate(policy, spec, env, paths, fingers or None)
         out.write_text(json.dumps(res))
         print(f"{a.task} {a.ckpt.stem} {mode}: hand alone {res[mode]['success']:.2f} {res[mode]['failures']} closes {res[mode]['closes']:.2f} ({time.time() - t0:.0f}s)", flush=True)
     os._exit(0)  # metasim handlers can hang on close
