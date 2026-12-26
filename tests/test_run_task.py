@@ -110,21 +110,23 @@ def test_hand_and_arm_by_themselves(queue, task, arm):
 def test_plans_run_every_part_seed_by_seed(queue):
     go, trained, evaluated, store = queue
     go("--plan", "bowl", "--seeds", "0", "1")
-    assert [(m, s) for _, _, m, s in trained] == [(m, s) for s in "01" for _ in range(2) for m in ("h_a2a_v5", "h_a2a_v2b")]
-    assert [d for d, _, _, _ in trained[:4]] == ["h_a2a_bowl_motion_common_recorded"] * 2 + ["h_a2a_bowl_recorded_common_motionlabels_motion"] * 2
-    assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 7
-    go("--plan", "stove_pan", "--seeds", "0", "--methods", "h_a2a_v5")
-    assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0")]
-    go("--plan", "stack_cube", "--seeds", "0", "--methods", "a2a")
-    assert trained[9:] == [("stack_cube_300_motion", "90", "a2a", "0")]
-    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_motion_common", "bowl_recorded_common_motionlabels", "stove_pan_firm", "stack_cube_300_90ep"}
+    right, lost = "h_a2a_bowl_motion_common_recorded", "h_a2a_bowl_recorded_common_motionlabels_motion"
+    assert [(d, m, s) for d, _, m, s in trained] == [(d, m, s) for s in "01" for d, m in ((right, "h_a2a_v5"), (right, "h_a2a_v2b"), (lost, "h_a2a_v5"))]
+    assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * (6 + 1 + 6)
+    trained.clear()
+    go("--plan", "stove_pan", "--seeds", "0")
+    go("--plan", "stack_cube_wide", "--seeds", "0", "--methods", "h_a2a_v5")
+    firm, near = "stove_pan_firm_motion", "stack_cube_near_motion_lost"
+    assert trained == [(d, e, "h_a2a_v5", "0") for d, e in ((firm, "30"), (firm + "_lost", "30"), (near, "30"), ("stack_cube_300_motion", "90"))]
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_motion_common", "bowl_recorded_common_motionlabels", "stove_pan_firm", "stove_pan_firm_lost", "stack_cube_near_lost", "stack_cube_300_90ep"}
 
 
 def test_a_part_of_a_plan_can_ask_for_fewer_seeds_and_methods(queue):
     go, trained, evaluated, _ = queue
-    go("--plan", "stack_cube_lost")  # asked for: all methods, seeds 0 to 4
-    assert trained == [("stack_cube_300_motion_lost", "90", "h_a2a_v5", s) for s in "012"]
-    assert {d for d, _, _ in evaluated} == {"stack_cube_300_lost_90ep"}
+    go("--plan", "stack_cube")  # asked for: all methods, seeds 0 to 4
+    right, lost = "stack_cube_near_motion", "stack_cube_near_motion_lost"
+    assert trained == [(d, "30", "h_a2a_v5", s) for s in "01234" for d in (right, lost) if (d, s) != (lost, "0")]
+    assert {d for d, _, _ in evaluated} == {"stack_cube_near", "stack_cube_near_lost"}
 
 
 HANDS = [f"h_a2a_v5_{x}" for x in ("full", "flow", "flow_th", "flow_motion")]
@@ -171,9 +173,9 @@ def test_preflight_tries_every_policy_of_every_part(queue):
     go, trained, evaluated, store = queue
     whole = ["h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b"]
     go("--plan", "bowl", "--seeds", "0", "--preflight")
-    assert sorted(n for _, n, _ in evaluated) == sorted([f"eval_{x}" for x in whole] * 2)
+    assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in [*whole, *whole[:-1]])  # v2b is only in the first part
     evaluated.clear()
-    go("--plan", "stack_cube", "--seeds", "0", "--preflight", "--alone", "hand", "arm")
+    go("--plan", "stack_cube_wide", "--seeds", "0", "--preflight", "--alone", "hand", "arm")
     hands = [x + "_hand" for x in whole if x not in ("h_a2a_v5_scene", "h_a2a_v5_path")]
     assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in [*whole, *hands, "h_a2a_v5_flow_arm"])
     evaluated.clear()

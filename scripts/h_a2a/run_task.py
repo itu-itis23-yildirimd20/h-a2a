@@ -55,17 +55,20 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 POLL = 20  # seconds between two looks at a running training
 
-# The experiments of the report. Every task runs with right gripper commands. Bowl also runs on the released file as it is, where the
-# commands are lost, with the same demonstrations; Stack Cube also with its commands removed in the same way, because the cube is as wide
-# as the threshold of A2A-Th. Stove + Pan has fingers that do not let the pan turn (task_sim.py); Stack Cube has six times the data and
-# trains longer, see README. A2A itself is not in the list because every v5 checkpoint contains it.
+# The experiments of the report. Every task runs with right gripper commands, and again on the same demonstrations without them, where the
+# finger targets are finger positions: Bowl on the file as it was released, the other two with their commands removed in the same way. Stove +
+# Pan has fingers that do not let the pan turn, Stack Cube a smaller start area (task_sim.py). A2A itself is not in the list because every v5
+# checkpoint contains it. The first H-A2A (v2b) is trained on Bowl only.
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
-CHECK = {"methods": ["h_a2a_v5"], "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
+V5 = {"methods": ["h_a2a_v5"]}
+CHECK = {**V5, "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
 PLANS = {
-    "bowl": [{"task": "bowl", "common": "recorded"}, {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels"}],
-    "stove_pan": [{"task": "stove_pan_firm"}],
-    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
-    "stack_cube_lost": [{"task": "stack_cube_300", "epochs": 90, "lost": True, "methods": ["h_a2a_v5"], "seeds": [0, 1, 2]}],
+    "bowl": [{"task": "bowl", "common": "recorded"}, {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels", **V5}],
+    # seed 0 of Stack Cube without commands is one of the trainings of "lost_commands"; the person who ran these also runs Stove + Pan
+    "stove_pan": [{"task": "stove_pan_firm", **V5}, {"task": "stove_pan_firm", "lost": True, **V5}, {"task": "stack_cube_near", "lost": True, **V5, "seeds": [0]}],
+    "stack_cube": [{"task": "stack_cube_near", **V5}, {"task": "stack_cube_near", "lost": True, **V5, "seeds": [1, 2, 3, 4]}],
+    # Stack Cube with its cubes anywhere on the table: no method finds them there, even with six times the data and a longer training
+    "stack_cube_wide": [{"task": "stack_cube_300", "epochs": 90}],
     # one training without gripper commands on each task that has no such result with cameras yet, to see whether H-A2A is ahead there too.
     # Stack Cube first: whether the arm finds the cubes in the smaller area is the bigger open question. Bowl has its result.
     "lost_commands": [
