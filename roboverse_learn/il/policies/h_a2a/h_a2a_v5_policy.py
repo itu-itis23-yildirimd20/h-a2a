@@ -87,11 +87,15 @@ class HA2AV5ImagePolicy(A2AImagePolicy):
         )
 
     def _gripper_logits(self, name, agent_pos, nobs, path, cond):
-        """path: normalized action chunk of A2A. Everything a gripper network reads is detached."""
+        """
+        path: normalized action chunk of A2A. Everything a gripper network reads is detached. The networks are tiny and run in full
+        precision, also where the rest of the training is fp16.
+        """
         dims = self.head_dims[name]
         now = self.normalizer["action"].normalize(agent_pos[:, self.n_obs_steps - 1])[..., dims]
         fingers = nobs["agent_pos"][:, : self.n_obs_steps, self.finger_dims]
-        return self.heads[name](path.detach()[..., dims], now, fingers, cond.detach()).float()
+        with torch.autocast(path.device.type, enabled=False):
+            return self.heads[name](path.detach()[..., dims].float(), now.float(), fingers.float(), cond.detach().float())
 
     # ------------------------------------------------------------------ training
 

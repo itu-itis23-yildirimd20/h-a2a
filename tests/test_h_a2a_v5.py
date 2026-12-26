@@ -76,6 +76,19 @@ def test_gripper_loss_trains_only_the_heads(pair):
     assert len(heads) == sum(k.startswith(HEADS) for k, _ in policy.named_parameters()) and all(g.abs().sum() > 0 for g in heads.values())
 
 
+def test_heads_run_in_full_precision_in_mixed_precision_training(pair):
+    policy = pair[1]
+    seen = []
+    hook = policy.heads["full"].walk.register_forward_hook(lambda module, args, out: seen.append((args[0].dtype, args[1].dtype, out[0].dtype)))
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        loss = policy.compute_loss(fake_batch())
+    hook.remove()
+    policy.zero_grad()
+    loss.backward()
+    assert seen == [(torch.float32,) * 3]
+    assert all(torch.isfinite(p.grad).all() for p in policy.parameters() if p.grad is not None)
+
+
 def test_a_later_step_does_not_change_an_earlier_decision(pair):
     """The head walks along the path, so the decision at step i depends on the path up to step i only."""
     head = pair[1].heads["scene"]
