@@ -61,9 +61,10 @@ python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>              
 both versions replay successfully (36 of 50 on Bowl), so that two versions differ in the commands alone. Every version has its own
 results folder, e.g. `bowl_recorded_common` and `bowl_motion_common`.
 
-The plans (`PLANS` in `run_task.py`) train A2A and H-A2A v2b on five seeds. Bowl runs both versions of the commands on the same
-demonstrations. Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study,
-A2A, success on new starts, one seed each:
+The plans (`PLANS` in `run_task.py`) train H-A2A v5 (below) and v2b on five seeds; A2A and A2A-Th are evaluated from the v5
+checkpoints, which contain them. Bowl runs both versions of the commands on the same demonstrations. Stove + Pan also trains on
+additional episodes with new object positions (`--moved 4`, `demo_augment.py`). Stack Cube uses 300 demonstrations and 90 epochs,
+because its cubes start in a 35 x 50 cm area. State-based study, A2A, success on new starts, one seed each:
 
 | Stack Cube | 7,500 steps (30 epochs) | 22,500 steps (90 epochs) |
 | --- | --- | --- |
@@ -73,8 +74,8 @@ A2A, success on new starts, one seed each:
 Stove + Pan gains nothing from the longer training with A2A (0.88 and 0.87) and stays at 30 epochs like Bowl; H-A2A v2b goes from 0.60
 to 0.70 there, so check it at 90 epochs before calling a gap final.
 
-A run collects the data, trains (30 or 90 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
-every finished piece to `<folder>`; running it again continues. A2A checkpoints are also evaluated with thresholded fingers (A2A-Th).
+A run collects the data, trains (30 or 90 epochs × 250 steps of batch 32), evaluates each policy of a checkpoint once on 100 test states
+and copies every finished piece to `<folder>`; running it again continues.
 The motionless end of a demonstration is cut before training: every Stack Cube file is padded to 248 steps, a median of 117 of
 them after the cube is in place, so almost half of the untrimmed windows show a robot that stands still.
 Choices are made on the `dev` states only (`--split dev`), final numbers come from the `test` states.
@@ -84,8 +85,41 @@ Choices are made on the `dev` states only (`--split dev`), final numbers come fr
 | `scripts/h_a2a/task_sim.py` | the three tasks: demonstrations, dev / test states, simulator |
 | `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
 | `scripts/h_a2a/analyze_tasks.py` | results tables, intervals and exact tests from one or several results folders |
+| `scripts/h_a2a/demo_augment.py` | new training episodes from the demonstrations: new object positions, disturbed replays |
 | `scripts/h_a2a/state_study.py` | the same policies on object poses instead of images: minutes per run on a CPU, for choosing what to train |
-| `policies/h_a2a/h_a2a_v3_policy.py` | H-A2A v3: v2b + late-switch training examples + event head that sees the arm plan |
+| `policies/h_a2a/h_a2a_v5_policy.py` | H-A2A v5: A2A for the arm, a separate network that follows the arm path for the gripper |
+| `policies/h_a2a/h_a2a_v3_policy.py`, `h_a2a_v4_policy.py` | earlier attempts: late-switch training examples; one decoder for both |
+
+### H-A2A v5: why the event head failed and what replaces it (2026-12-26)
+
+v5 leaves A2A as it is, fingers included, and adds a small recurrent network that walks along the 8 proposed steps, sees the scene and
+the measured fingers, and decides open or closed at every step. No gradient flows back, so the arm is A2A's by construction
+(`tests/test_h_a2a_v5.py` checks that loss and gradients are identical). One checkpoint holds H-A2A (`_full`), two ablations
+(`_scene`: without A2A's fingers, `_path`: arm path only), A2A (`_flow`) and A2A-Th (`_flow_th`), all with the same arm.
+
+Checks behind it, with object poses instead of images (`state_study.py`, 100 dev starts per run, one run varies by about ± 0.04):
+
+| explanation for the failure of v1 to v3 | test | outcome |
+| --- | --- | --- |
+| the demonstrations contain no late switch and no recovery | four disturbed replays per demonstration as extra training data, gripper up to 16 steps late, arm targets disturbed (Stove + Pan) | not confirmed: v2b 0.60 → 0.57, A2A 0.88 → 0.78 |
+| the gripper loss disturbs the arm | one decoder for arm and gripper (v4, Stove + Pan), gripper loss with weight 1 or 0.1 | confirmed: arm error on unseen expert episodes 25 against 18 mrad (A2A 20); success alone did not rise yet (0.71 and 0.75 against 0.73) |
+| the head decides without seeing the proposed motion | the same gripper network with and without A2A's proposed fingers (Bowl, commands as recorded) | confirmed: 0.82 and 0.90 without, 0.95 and 0.96 with them; without them the hand sometimes never opens although the bowl is on the plate |
+| "in how many steps is the next switch" is the wrong question | the same finished arms and inputs, the network asked that or "open or closed at each step" | not confirmed: 0.93, 0.98 against 0.95, 0.96 on Bowl and 0.91, 0.86 against 0.86, 0.92 on Stove + Pan |
+
+| 100 dev starts, one number per training | H-A2A v2b | A2A | A2A-Th | **v5** | v5 `_scene` | v5 `_path` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Stove + Pan, corrected commands, 34 demonstrations | 0.60, 0.61, 0.70 | 0.87, 0.87, 0.84 | 0.91, 0.83, 0.83 | 0.86, 0.92, 0.84 | 0.91, 0.90, 0.76 | 0.82 |
+| Bowl, recorded commands, 36 demonstrations | 0.84 | 0.84, 0.82 | 0.92, 0.97 | 0.95, 0.96 | 0.82, 0.90 | 0.37, 0.68 |
+| Bowl, corrected commands, the same 36 | 0.94 | 0.97, 0.95 | 0.97, 0.93 | 0.97, 0.98 | 0.96, 0.99 | 1.00, 0.93 |
+
+Means on Stove + Pan: 0.64 for v2b, 0.86 for A2A, 0.86 for A2A-Th, 0.87 for v5. The v2b values on Bowl come from all demonstrations of a
+version (37 and 47), the others from the shared 36. In the first two runs of the first two rows the v5 network was fitted on the finished
+arm, in the others together with it; the arm is the same either way. So v5 repairs the event head, does better than A2A when the commands
+are lost and as well as A2A when they are right. It is not better than A2A-Th, but needs no hand-chosen 0.02 m threshold.
+
+What remains on Stove + Pan is not the gripper: in most failures of every method the hand reaches the pan a few centimetres off and tips it,
+or the pan slips. New object positions (`--moved 4`) aim at that. Tried and dropped: executing fewer than 8 steps before the next
+prediction (A2A 0.74 with 4 steps, 0.54 with 2, against 0.83 with 8), and noise on the history as in A2A-Noise (no clear gain).
 
 ## Status of the first stage (2026-12-23)
 

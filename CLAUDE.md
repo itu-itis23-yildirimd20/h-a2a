@@ -43,7 +43,7 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - `tee logs/x.log` needs `logs/` to exist first: `mkdir -p logs && ...`.
 - Speed: ~1.07 s per optimizer step (8 × 4), ~72 min per Bowl run; one 300-step evaluation episode ~50 s (not yet
   profiled). Batch 32 at once needs ~11.5 GB and spills to shared memory (5–6× slower).
-- Tests: `python -m pytest tests -q` → 100 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
+- Tests: `python -m pytest tests -q` → 123 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
 - Git: `.gitattributes` forces LF; 94 upstream files under `roboverse_pack/tasks/` are CRLF in the index, leave them.
   Defne runs git from Git Bash on Windows; from WSL run `git config core.filemode false` first. Push credentials live
   on the Windows side. Data, checkpoints and logs are git-ignored (`roboverse_demo/`, `data_policy/`, `il_outputs/`,
@@ -58,6 +58,9 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
   until the Bowl runs with `--gripper motion` are done.
 - New work uses `task_sim.py`, `collect_task.py`, `evaluate_task.py`, `run_task.py` and the Colab notebook for `bowl`,
   `stack_cube`, `stove_pan`. The first-stage scripts stay as they are, so their results remain reproducible.
+- H-A2A is now v5 (`h_a2a_v5_policy.py`): A2A untouched plus a detached gripper network. A2A and A2A-Th are evaluated from the v5
+  checkpoints (`_flow`, `_flow_th`), so do not train `a2a` separately for the comparison.
+- The quick study without images (`state_study.py`) decides what is worth training on Colab. Compare several seeds: one run varies by ± 0.04.
 - Choose on `--split dev`, report `--split test` once.
 - Work on a branch; `main` changes only after the team agrees.
 
