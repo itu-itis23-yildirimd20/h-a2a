@@ -126,7 +126,7 @@ def width_overrides(width):
     return [f"{k}={width}" for k in ("policy_config.latent_dim", "policy_config.flow_net.hidden_dim", f"{ae}.enc_hidden_dim", f"{ae}.dec_hidden_dim", f"{ae}.latent_dim")]
 
 
-def train(name, data, seed, steps, width=128, overrides=()):
+def train(name, data, seed, steps, width=128, lr=1e-3, overrides=()):
     import copy
     import random
 
@@ -146,7 +146,7 @@ def train(name, data, seed, steps, width=128, overrides=()):
     model.set_normalizer(norm)
     ema_model = copy.deepcopy(model)
     ema = EMAModel(model=ema_model, update_after_step=0, inv_gamma=1.0, power=0.75, min_value=0.0, max_value=0.9999)
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-4, betas=(0.95, 0.999), eps=1e-8, weight_decay=1e-6, fused=True)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.95, 0.999), eps=1e-8, weight_decay=1e-6, fused=True)
     sched = get_scheduler("cosine", optimizer=opt, num_warmup_steps=min(500, steps // 10), num_training_steps=steps)
 
     rows = window_rows(data["ends"])
@@ -252,13 +252,13 @@ def run(a):
     data = {k: (v[:n] if k in ("state", "objects", "action") else v) for k, v in data.items()}
     spec = SPECS[a.task]
     t0 = time.time()
-    policy, info = train(a.policy, data, a.seed, a.steps, a.width, a.override or ())
+    policy, info = train(a.policy, data, a.seed, a.steps, a.width, a.lr, a.override or ())
     t1 = time.time()
     env = make_env(spec, camera=False)
     path, (i0, i1) = state_file(spec, a.split)
     init, _ = load_traj(env, path)
     init = init[i0:i1][: a.episodes]
-    res = {"task": a.task, "gripper": a.gripper, "policy": a.policy, "tag": tag, "seed": a.seed, "split": a.split, "steps": a.steps, "width": a.width,
+    res = {"task": a.task, "gripper": a.gripper, "policy": a.policy, "tag": tag, "seed": a.seed, "split": a.split, "steps": a.steps, "width": a.width, "lr": a.lr,
            "override": a.override, "demos": len(data["ends"]), **info, "train_s": round(t1 - t0, 1)}
     res["raw"] = evaluate(policy, spec, env, init, False, spec.max_step)
     if a.policy.startswith("a2a") and a.policy != "a2a_bce":
@@ -285,6 +285,7 @@ def main():
             p.add_argument("--split", choices=["dev", "test"], default="dev")
             p.add_argument("--steps", type=int, default=7500, help="optimizer steps (30 epochs x 250)")
             p.add_argument("--width", type=int, default=128, help="latent and hidden size of the arm networks")
+            p.add_argument("--lr", type=float, default=1e-3, help="the image runs use 1e-4 for networks four times as wide")
             p.add_argument("--episodes", type=int, default=100)
             p.add_argument("--max_demos", type=int, default=0)
             p.add_argument("--threads", type=int, default=1)
