@@ -1,0 +1,10 @@
+# H-A2A v5: A2A proposes arm and fingers, a separate recurrent network reads the proposal and decides open / closed per step
+defaults:
+  - a2a
+  - _self_
+
+_target_: roboverse_learn.il.policies.h_a2a.h_a2a_v5_policy.HA2AV5ImagePolicy
+finger_dims: [0, 1]      # RoboVerse joint_pos order: [finger1, finger2, joint1..7]
+history_noise_std: 0.0   # A2A-Noise uses 0.1
+head_hidden: 128
+head_dropout: 0.1

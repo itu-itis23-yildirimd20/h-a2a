@@ -7,7 +7,8 @@ answered with many seeds before spending GPU time on images. Images remain the r
     python scripts/h_a2a/state_study.py run --task bowl --gripper motion --policy a2a --seed 0 --split dev
 
 `run` trains, then evaluates on the 100 states of the split; policies that output continuous fingers are evaluated twice,
-as they are and with the 0.02 threshold (A2A-Th).
+as they are and with the 0.02 threshold (A2A-Th). The trained weights stay in eval_outputs/state_study/ckpt, so the same
+command with other --execute values only adds evaluations.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import numpy as np
-from task_sim import ROOT, SPECS, action_dict, action_matrix, fingers_open, load_traj, make_env, observe, state_file, trim_still_tail
+from demo_augment import Augment, episodes
+from task_sim import ROOT, SPECS, action_dict, fingers_open, load_traj, make_env, observe, state_file
 
 OUT = ROOT / "eval_outputs" / "state_study"
 H, NOBS, T = 8, 8, 16
@@ -54,43 +56,65 @@ def rollout(env, spec, init_state, act, max_step):
 # ---------------------------------------------------------------------------------------- data
 
 
-def data_path(task, gripper, demos=None):
-    """demos: index range other than the task's training demonstrations."""
-    return OUT / "data" / f"{task}_{gripper}{'_%d_%d' % tuple(demos) if demos else ''}.npz"
+def data_path(task, gripper, demos=None, variant=None):
+    """demos: index range other than the task's training demonstrations. variant: name of a set with disturbed replays."""
+    return OUT / "data" / f"{task}_{gripper}{'_%d_%d' % tuple(demos) if demos else ''}{'_' + variant if variant else ''}.npz"
 
 
-def collect(task, gripper, demos=None):
-    from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets
+def replay(env, spec, init_state, labels, executed):
+    """Run the executed commands and hold the last one for 10 steps. The log's cmd holds the labels, "executed" what was sent."""
+    n = len(executed) + 10
+    labels, executed = (np.concatenate([x, np.repeat(x[-1:], 10, 0)]) for x in (labels, executed))
 
+    def act(q, o, t):
+        return executed[t]
+
+    act.stop_on_success = False
+    log = rollout(env, spec, init_state, act, n)
+    return {**log, "executed": log["cmd"], "cmd": labels}
+
+
+def replay_demos(job):
+    """One worker of collect: (task, gripper, demo numbers, Augment) -> [(row, log or None)]."""
+    task, gripper, numbers, augment = job
     spec = SPECS[task]
     env = make_env(spec, camera=False)
     init, actions = load_traj(env, spec.traj)
-    keep, info = [], []
-    for i in range(*(demos or spec.demos)):
-        A = action_matrix(actions[i])
-        A[:, :2] = command_targets(A[:, :2], gripper)
-        A = trim_still_tail(A)
 
-        def act(q, o, t, A=A):
-            return A[min(t, len(A) - 1)] if t < len(A) + 10 else None
+    def record(state, labels, executed):
+        log = replay(env, spec, state, labels, executed)
+        return log, log["chk"][-1]  # success (with an open gripper where the task needs it) still holds at the end
 
-        act.stop_on_success = False
-        log = rollout(env, spec, init[i], act, len(A) + 10)
-        ok = bool(log["chk"][-1])  # success (with an open gripper where the task needs it) still holds at the end
-        info.append({"demo": i, "steps": len(A), "success_any": bool(log["chk"].any()), "kept": ok})
-        if ok:
-            keep.append(log)
-    path = data_path(task, gripper, demos)
+    return list(episodes(env, spec, init, actions, numbers, gripper, augment, record))
+
+
+def collect(task, gripper, demos=None, variant=None, augment=Augment(), jobs=1):
+    import multiprocessing as mp
+
+    numbers = list(range(*(demos or SPECS[task].demos)))
+    parts = [(task, gripper, numbers[w::jobs], augment) for w in range(jobs)]
+    if jobs > 1:
+        with mp.get_context("spawn").Pool(jobs) as pool:
+            results = [r for part in pool.map(replay_demos, parts) for r in part]
+    else:
+        results = replay_demos(parts[0])
+    results.sort(key=lambda r: (r[0]["copy"], r[0]["demo"], r[0]["trial"]))
+    info, keep = [r[0] for r in results], [r[1] for r in results if r[1] is not None]
+    path = data_path(task, gripper, demos, variant)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         path,
         state=np.concatenate([k["q"] for k in keep]).astype(np.float32),
         objects=np.concatenate([k["obj"] for k in keep]).astype(np.float32),
         action=np.concatenate([k["cmd"] for k in keep]).astype(np.float32),
+        executed=np.concatenate([k["executed"] for k in keep]).astype(np.float32),
         ends=np.cumsum([len(k["q"]) for k in keep]),
         info=json.dumps(info),
     )
-    print(f"{task} {gripper}: {len(keep)}/{len(info)} demonstrations kept, {sum(r['success_any'] for r in info)} reached success", flush=True)
+    clean, new = [r["kept"] for r in info if r["copy"] == 0], [r["kept"] for r in info if r["copy"]]
+    print(f"{task} {gripper}: {sum(clean)}/{len(clean)} demonstrations kept", flush=True)
+    if new:
+        print(f"new episodes ({augment}): {sum(new)} kept of {len(new)} tried", flush=True)
 
 
 def select_episodes(data, keep):
@@ -98,10 +122,11 @@ def select_episodes(data, keep):
     starts = np.r_[0, data["ends"][:-1]]
     rows = np.concatenate([np.arange(s, e) for s, e, k in zip(starts, data["ends"], keep) if k])
     lengths = (data["ends"] - starts)[np.asarray(keep)]
-    return {**{k: v[rows] for k, v in data.items() if k in ("state", "objects", "action")}, "ends": np.cumsum(lengths)}
+    return {**{k: v[rows] for k, v in data.items() if k in ("state", "objects", "action", "executed")}, "ends": np.cumsum(lengths)}
 
 
 def kept_demos(data):
+    """Demonstration number of every episode in a collected data set."""
     return [r["demo"] for r in json.loads(str(data["info"])) if r["kept"]]
 
 
@@ -170,11 +195,14 @@ def train(name, data, seed, steps, width=128, lr=1e-3, overrides=()):
     p /= p.sum()
     rng = np.random.default_rng(seed)
     tens = {k: torch.from_numpy(data[k]) for k in ("state", "objects", "action")}
+    executed = torch.from_numpy((data["executed"][:, FINGER_IDX] < THRESHOLD).astype(np.int64)) if "executed" in data else None
     params, ema_params = [q.detach() for q in model.parameters()], list(ema_model.parameters())
     model.train()
     for step in range(steps):
         r = torch.from_numpy(rows[rng.choice(len(rows), 32, p=p)])
         batch = {"obs": {"agent_pos": tens["state"][r], "objects": tens["objects"][r]}, "action": tens["action"][r]}
+        if executed is not None:  # in a disturbed replay the last executed command can differ from the label
+            batch["gripper_cmd_prev"] = executed[r[:, NOBS - 2]]
         loss = model.compute_loss(batch)
         opt.zero_grad()
         loss.backward()
@@ -187,15 +215,19 @@ def train(name, data, seed, steps, width=128, lr=1e-3, overrides=()):
 
 
 class ChunkActor:
-    """Receding horizon as in the image evaluation: observe every step, predict every 8, execute all 8."""
+    """
+    Observe every step, predict 8 actions, execute the first `execute` of them (8 = as in the image evaluation), predict again.
+    cut_at_switch: stop a chunk just before a predicted gripper switch, so that a switch is always decided on a fresh observation.
+    """
 
     stop_on_success = True
 
-    def __init__(self, policy, threshold):
-        self.policy, self.threshold = policy, threshold
+    def __init__(self, policy, threshold, execute=H, cut_at_switch=False):
+        self.policy, self.threshold, self.execute, self.cut = policy, threshold, execute, cut_at_switch
+        self.wants_prev = hasattr(policy, "_get_b_prev")  # event heads need the last command that was really executed
 
     def reset(self):
-        self.hist, self.cache = [], []
+        self.hist, self.cache, self.last = [], [], 0.04
         if hasattr(self.policy, "reset"):
             self.policy.reset()
 
@@ -209,12 +241,21 @@ class ChunkActor:
                 "agent_pos": torch.from_numpy(np.stack([x[0] for x in h]))[None],
                 "objects": torch.from_numpy(np.stack([x[1] for x in h]))[None],
             }
+            if self.wants_prev:
+                obs["gripper_cmd_prev"] = torch.tensor([int(self.last < 0.02)])
             with torch.no_grad():
                 a = self.policy.predict_action(obs)["action"][0].numpy().astype(np.float64)
             if self.threshold:
                 a[:, :2] = np.where(a[:, :1] < 0.02, 0.0, 0.04)
-            self.cache = list(a)
-        return self.cache.pop(0)
+            n = self.execute
+            if self.cut:
+                switch = np.flatnonzero((a[:, 0] < 0.02) != (self.last < 0.02))
+                if len(switch) and switch[0] > 0:
+                    n = min(n, int(switch[0]))
+            self.cache = list(a[:n])
+        a = self.cache.pop(0)
+        self.last = a[0]
+        return a
 
 
 def diagnose(log, spec):
@@ -229,12 +270,16 @@ def diagnose(log, spec):
     return {"ok": bool(ok), "stable": bool(len(log["chk"]) >= SETTLE and log["chk"][-SETTLE:].all()), "failure": kind, "closes": closes, "steps": len(c)}
 
 
-def evaluate(policy, spec, env, init, threshold, max_step):
-    actor = ChunkActor(policy, threshold)
-    rows = []
+def evaluate(policy, spec, env, init, threshold, max_step, log_file=None, **execution):
+    actor = ChunkActor(policy, threshold, **execution)
+    rows, logs = [], []
     for s in init:
         actor.reset()
-        rows.append(diagnose(rollout(env, spec, s, actor, max_step), spec))
+        logs.append(rollout(env, spec, s, actor, max_step))
+        rows.append(diagnose(logs[-1], spec))
+    if log_file:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(log_file, ends=np.cumsum([len(x["q"]) for x in logs]), **{k: np.concatenate([x[k] for x in logs]).astype(np.float32) for k in logs[0]})
     fails = {}
     for r in rows:
         if r["failure"]:
@@ -249,39 +294,65 @@ def evaluate(policy, spec, env, init, threshold, max_step):
     }
 
 
+def load_policy(name, path, n_obj, width, overrides):
+    import torch
+
+    policy, _ = make_policy(name, n_obj, [*width_overrides(width), *overrides])
+    policy.load_state_dict(torch.load(path, map_location="cpu"))
+    return policy.eval()
+
+
+def mode_name(threshold, execute, cut, gripper=None):
+    return ("th" if threshold else gripper or "raw") + (f"@{execute}" if execute != H else "") + ("_cut" if cut else "")
+
+
 def run(a):
     import torch
 
     torch.set_num_threads(a.threads)
-    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "")
-    out = OUT / a.split / a.task / f"{tag}__{a.gripper}__seed{a.seed}.json"
-    if out.exists() and not a.overwrite:
+    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "") + (f"_{a.variant}" if a.variant else "")
+    name = f"{tag}__{a.gripper}__seed{a.seed}"
+    out, ckpt = OUT / a.split / a.task / f"{name}.json", OUT / "ckpt" / a.task / f"{name}.pt"
+    continuous = a.policy.startswith("a2a") and a.policy != "a2a_bce"
+    grippers = [(False, None)] + [(True, None)] * continuous  # (threshold, gripper_output)
+    if a.policy.startswith("h_a2a_v5"):  # one checkpoint, three gripper networks, A2A ("flow") and A2A-Th ("th")
+        grippers = [(False, "full"), (False, "scene"), (False, "path"), (False, "flow"), (True, "flow")]
+    modes = [(th, n, cut, g) for n in a.execute for cut in ([False, True] if a.cut else [False]) for th, g in grippers if not (th and a.no_th)]
+    res = json.loads(out.read_text()) if out.exists() and not a.overwrite else {}
+    modes = [m for m in modes if mode_name(*m) not in res]
+    if not modes:
         print("skip", out)
         return
-    data = dict(np.load(data_path(a.task, a.gripper, a.demos)))
+    data = dict(np.load(data_path(a.task, a.gripper, a.demos, a.variant)))
     if a.common:
         other = set(kept_demos(np.load(data_path(a.task, a.common, a.demos))))
         data = select_episodes(data, [i in other for i in kept_demos(data)])
     if a.max_demos:
         data = select_episodes(data, np.arange(len(data["ends"])) < a.max_demos)
     spec = SPECS[a.task]
-    t0 = time.time()
-    policy, info = train(a.policy, data, a.seed, a.steps, a.width, a.lr, a.override or ())
-    t1 = time.time()
+    if ckpt.exists() and not a.overwrite:
+        policy = load_policy(a.policy, ckpt, data["objects"].shape[1], a.width, a.override or ())
+    else:
+        t0 = time.time()
+        policy, info = train(a.policy, data, a.seed, a.steps, a.width, a.lr, a.override or ())
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(policy.state_dict(), ckpt)
+        res = {"task": a.task, "gripper": a.gripper, "policy": a.policy, "tag": tag, "seed": a.seed, "split": a.split, "steps": a.steps, "width": a.width,
+               "lr": a.lr, "override": a.override, "demos": len(data["ends"]), **info, "train_s": round(time.time() - t0, 1), **res}
     env = make_env(spec, camera=False)
     path, (i0, i1) = state_file(spec, a.split)
     init, _ = load_traj(env, path)
     init = init[i0:i1][: a.episodes]
-    res = {"task": a.task, "gripper": a.gripper, "policy": a.policy, "tag": tag, "seed": a.seed, "split": a.split, "steps": a.steps, "width": a.width, "lr": a.lr,
-           "override": a.override, "demos": len(data["ends"]), **info, "train_s": round(t1 - t0, 1)}
-    res["raw"] = evaluate(policy, spec, env, init, False, spec.max_step)
-    if a.policy.startswith("a2a") and a.policy != "a2a_bce":
-        res["th"] = evaluate(policy, spec, env, init, True, spec.max_step)
-    res["eval_s"] = round(time.time() - t1, 1)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(res))
-    show = {k: (v["success"], v["failures"]) for k, v in res.items() if k in ("raw", "th")}
-    print(f"{a.task} {tag} {a.gripper} seed{a.seed} demos {res['demos']} train {res['train_s']}s eval {res['eval_s']}s {show}", flush=True)
+    for m in modes:
+        t1 = time.time()
+        log_file = OUT / "logs" / a.split / a.task / f"{name}__{mode_name(*m)}.npz"
+        if m[3]:
+            policy.gripper_output = m[3]
+        r = evaluate(policy, spec, env, init, m[0], spec.max_step, log_file, execute=m[1], cut_at_switch=m[2])
+        res[mode_name(*m)] = {**r, "eval_s": round(time.time() - t1, 1)}
+        out.write_text(json.dumps(res))
+        print(f"{a.task} {tag} {a.gripper} seed{a.seed} {mode_name(*m)}: {r['success']:.2f} {r['failures']} closes {r['closes']:.2f} ({time.time() - t1:.0f}s)", flush=True)
 
 
 def main():
@@ -292,7 +363,14 @@ def main():
         p.add_argument("--task", choices=list(SPECS), required=True)
         p.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
         p.add_argument("--demos", type=int, nargs=2, help="index range (default: the task's training demonstrations)")
-        if name == "run":
+        p.add_argument("--variant", help="name of a data set with additional episodes (demo_augment.py)")
+        if name == "collect":
+            p.add_argument("--copies", type=int, default=0, help="new episodes per demonstration")
+            p.add_argument("--move", action="store_true", help="new object positions and arm starts")
+            p.add_argument("--arm_std", type=float, default=0.0, help="disturbance of the executed arm targets in rad")
+            p.add_argument("--max_delay", type=int, default=0, help="gripper switches come up to this many steps late")
+            p.add_argument("--jobs", type=int, default=1)
+        else:
             p.add_argument("--policy", required=True, help="a policy_config name, e.g. a2a, h_a2a, h_a2a_v2b")
             p.add_argument("--tag", help="name of the variant in the output file (default: the policy)")
             p.add_argument("--override", action="append", help="hydra override, e.g. policy_config.prev_flip_prob=0.3")
@@ -304,11 +382,17 @@ def main():
             p.add_argument("--episodes", type=int, default=100)
             p.add_argument("--max_demos", type=int, default=0)
             p.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
+            p.add_argument("--execute", type=int, nargs="+", default=[H], help="how many of the 8 predicted actions to execute before predicting again")
+            p.add_argument("--cut", action="store_true", help="also evaluate with chunks that end just before a predicted gripper switch")
+            p.add_argument("--no_th", action="store_true", help="skip the evaluation with the 0.02 threshold")
             p.add_argument("--threads", type=int, default=1)
             p.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
     os.chdir(ROOT)
-    collect(a.task, a.gripper, a.demos) if a.cmd == "collect" else run(a)
+    if a.cmd == "collect":
+        collect(a.task, a.gripper, a.demos, a.variant, Augment(a.copies, a.move, a.arm_std, a.max_delay), a.jobs)
+    else:
+        run(a)
     sys.stdout.flush()
     os._exit(0)  # metasim handlers can hang on close
 

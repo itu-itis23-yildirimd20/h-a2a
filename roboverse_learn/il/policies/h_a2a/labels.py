@@ -32,7 +32,7 @@ NumPy functions are used once on the replay buffer (oversampling, statistics).
 
 from __future__ import annotations
 
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import torch
@@ -61,11 +61,13 @@ def event_labels(
     chunk: int = CHUNK,
     finger_idx: int = FINGER_IDX,
     threshold: float = THRESHOLD,
+    executed_prev: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Args:
         actions: UNNORMALIZED actions of a window, shape (B, T, D), T >= n_obs_steps - 1 + chunk.
             Use batch["action"], never the normalized actions: the 0.02 threshold is in joint units.
+        executed_prev: (B,) b_{t-1} when the command that was executed differs from the label (disturbed replays)
     Returns:
         k_star: (B,) long in {0, ..., chunk}; 0 = no switch in the chunk
         b_prev: (B,) long in {0, 1}; last executed command b_{t-1}
@@ -75,7 +77,7 @@ def event_labels(
     assert actions.shape[1] >= fs + chunk, f"window too short: {actions.shape[1]} < {fs + chunk}"
 
     b = binarize(actions[:, : fs + chunk, finger_idx], threshold)  # (B, fs+chunk)
-    b_prev = b[:, fs - 1]
+    b_prev = b[:, fs - 1] if executed_prev is None else executed_prev.long().to(b.device)
     diff = b[:, fs : fs + chunk] != b_prev[:, None]  # (B, chunk)
     has_switch = diff.any(dim=1)
     first = diff.long().argmax(dim=1) + 1  # argmax returns the first maximum

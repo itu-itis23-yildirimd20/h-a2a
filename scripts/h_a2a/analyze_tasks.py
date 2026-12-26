@@ -4,9 +4,12 @@ Tables for the report from the results folder that run_task.py fills (one folder
     python scripts/h_a2a/analyze_tasks.py --store <folder> [<folder> ...] --out docs/h_a2a/three_tasks
 
 Per task and method: success per seed, mean and standard deviation over seeds, a 95% interval, failure types, gripper switches
-and policy time. The interval resamples seeds and, inside a seed, episodes. Comparisons with A2A and A2A-Th on the per-seed success rates:
-exact permutation test for separately trained methods, exact sign-flip test for A2A against A2A-Th (the same checkpoints).
-With five seeds the smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
+and policy time. Comparisons with A2A and A2A-Th, trained alone or as part of H-A2A v5: difference, its 95% interval, and a test on the
+per-seed success rates, an exact permutation test for separate trainings and an exact sign-flip test for policies that come from the
+same checkpoints. With five seeds the smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
+
+The intervals are bootstraps over seeds and over start states. Every run starts from the same states, so one draw of states is used
+for all seeds and both methods of a comparison; policies from the same checkpoints also share the draw of seeds.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import argparse
 import itertools
 import json
 import pathlib
+import re
 import sys
 
 import numpy as np
@@ -39,14 +43,30 @@ def load(stores, split):
     return out
 
 
-def interval(by_seed, n=10000, seed=0):
-    """95% bootstrap interval of the mean success: seeds, then episodes of each drawn seed."""
-    ok = [np.array([bool(r[KEY]) for r in rows], float) for rows in by_seed.values()]
+def trained(method: str) -> str:
+    """Name of the training that a policy comes from: a2a_th -> a2a, h_a2a_v5_flow_th -> h_a2a_v5."""
+    return re.sub(r"(_full|_scene|_path|_flow)?(_th)?$", "", method)
+
+
+def outcomes(by_seed) -> np.ndarray:
+    """(seeds, episodes) of 0 / 1."""
+    return np.array([[bool(r[KEY]) for r in by_seed[s]] for s in sorted(by_seed)], float)
+
+
+def interval(by_seed, other=None, same_checkpoints=False, n=10000, seed=0):
+    """95% bootstrap interval of the mean success, or of its difference to `other` on the same start states."""
     rng = np.random.default_rng(seed)
-    pick = rng.integers(len(ok), size=(n, len(ok)))
-    # resampled mean of N Bernoulli outcomes with the seed's rate
-    means = np.stack([rng.binomial(len(x), x.mean(), size=(n, len(ok))) / len(x) for x in ok])
-    return np.percentile(means[pick, np.arange(n)[:, None], np.arange(len(ok))].mean(1), [2.5, 97.5])
+
+    def draw(k):  # n bootstrap samples of k things, as weights
+        return rng.multinomial(k, np.full(k, 1 / k), size=n) / k
+
+    x = outcomes(by_seed)
+    seeds, states = draw(len(x)), draw(x.shape[1])
+    means = ((seeds @ x) * states).sum(1)
+    if other is not None:
+        y = outcomes(other)
+        means -= (((seeds if same_checkpoints else draw(len(y))) @ y) * states).sum(1)
+    return np.percentile(means, [2.5, 97.5])
 
 
 def sign_flip_test(a, b):
@@ -57,13 +77,18 @@ def sign_flip_test(a, b):
 
 
 def compare(runs, ref, method):
-    a, b = ([np.mean([bool(r[KEY]) for r in runs[m][s]]) for s in sorted(runs[m])] for m in (ref, method))
-    if min(len(a), len(b)) < 2:
+    """Difference method - ref, its interval, two-sided p and the test; None if there are too few seeds."""
+    same = trained(method) == trained(ref)
+    if min(len(runs[ref]), len(runs[method])) < 2 or (same and sorted(runs[ref]) != sorted(runs[method])):
         return None
-    if method.removesuffix("_th") == ref.removesuffix("_th"):
-        return None if sorted(runs[ref]) != sorted(runs[method]) else (*sign_flip_test(a, b), "sign flip")
-    diff, _, p = permutation_test(a, b)
-    return diff, p, "permutation"
+    a, b = (outcomes(runs[m]).mean(1) for m in (ref, method))
+    diff, p = sign_flip_test(a, b) if same else permutation_test(list(a), list(b))[::2]
+    return diff, interval(runs[method], runs[ref], same), p, "sign flip" if same else "permutation"
+
+
+def references(runs):
+    """A2A and A2A-Th, from their own training or from a v5 checkpoint."""
+    return [m for m in runs if m in ("a2a", "a2a_th") or m.endswith(("_flow", "_flow_th"))]
 
 
 def report(data) -> str:
@@ -81,15 +106,14 @@ def report(data) -> str:
                 f"| {m} | {np.mean(rate):.3f}{std} | {lo:.2f} to {hi:.2f} | {', '.join(f'{x:.2f}' for x in rate)} | {fails} of {len(rows)} "
                 f"| {np.mean([r['n_gripper_switches'] for r in rows]):.2f} | {np.mean([r['policy_ms_replan_mean'] for r in rows]):.1f} |"
             )
-        lines = []
-        for ref in ("a2a", "a2a_th"):
+        lines, refs = [], references(runs)
+        for i, ref in enumerate(refs):
             for m in runs:
-                if ref in runs and m != ref and not (ref == "a2a_th" and m == "a2a"):
-                    c = compare(runs, ref, m)
-                    if c:
-                        lines.append(f"| {m} − {ref} | {c[0]:+.3f} | {c[1]:.3f} | {c[2]} |")
+                c = compare(runs, ref, m) if m not in refs[: i + 1] else None
+                if c:
+                    lines.append(f"| {m} − {ref} | {c[0]:+.3f} | {c[1][0]:+.2f} to {c[1][1]:+.2f} | {c[2]:.3f} | {c[3]} |")
         if lines:
-            out += ["", "| comparison | difference | two-sided p | test |", "| --- | --- | --- | --- |", *lines]
+            out += ["", "| comparison | difference | 95% interval | two-sided p | test |", "| --- | --- | --- | --- | --- |", *lines]
         out.append("")
     lines = []
     for name in data:
@@ -98,9 +122,9 @@ def report(data) -> str:
             for m in data[name]:
                 c = compare({"before": data[name][m], "after": data[fixed].get(m, {})}, "before", "after")
                 if c:
-                    lines.append(f"| {fixed.removesuffix('_motion_common')} | {m} | {c[0]:+.3f} | {c[1]:.3f} | {c[2]} |")
+                    lines.append(f"| {fixed.removesuffix('_motion_common')} | {m} | {c[0]:+.3f} | {c[1][0]:+.2f} to {c[1][1]:+.2f} | {c[2]:.3f} | {c[3]} |")
     if lines:
-        out += ["## Recovered minus recorded gripper commands, same demonstrations", "", "| task | method | difference | two-sided p | test |", "| --- | --- | --- | --- | --- |", *lines, ""]
+        out += ["## Recovered minus recorded gripper commands, same demonstrations", "", "| task | method | difference | 95% interval | two-sided p | test |", "| --- | --- | --- | --- | --- | --- |", *lines, ""]
     return "\n".join(out)
 
 

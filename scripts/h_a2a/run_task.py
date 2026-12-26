@@ -3,12 +3,16 @@ Train and evaluate a list of methods and seeds on one task, resumable. Made for 
 results folder (Google Drive), and a restarted session continues where the last one stopped.
 
     python scripts/h_a2a/run_task.py --plan stove_pan --store /content/drive/MyDrive/h-a2a
+    python scripts/h_a2a/run_task.py --plan stove_pan --methods h_a2a_v5 --seeds 0 1 --split dev --store /content/drive/MyDrive/h-a2a
     python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 --seeds 0 --split dev --store /content/drive/MyDrive/h-a2a
 
-The first form runs the report's experiments on one task (PLANS below), the second any other combination.
+The first form runs the report's experiments on one task (PLANS below), the second some of its methods and seeds, the third any
+other combination.
 
 Per run: 30 epochs (90 where the plan says so) x 250 optimizer steps of batch 32, final epoch, no checkpoint selection, then
-the 100 test states. A2A checkpoints are evaluated twice: as they are, and with thresholded fingers ("<method>_th").
+the 100 test states. One training can hold several policies (EVALUATIONS below): A2A checkpoints are evaluated as they are and with
+thresholded fingers ("<method>_th"), H-A2A v5 checkpoints with each gripper network ("h_a2a_v5_full", the method, and its ablations
+"h_a2a_v5_scene" and "h_a2a_v5_path") and as the A2A they contain ("h_a2a_v5_flow", "h_a2a_v5_flow_th").
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
     <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only) and training log
@@ -17,8 +21,9 @@ the 100 test states. A2A checkpoints are evaluated twice: as they are, and with 
 
 <data> is the task's name for the normal data (gripper commands recovered from the finger motion). Other versions get their own name:
 "bowl_recorded" for --gripper recorded, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train
-on the same demonstrations: those that reach the goal in simulation with either version of the commands. Runs with another
-training length get a suffix, e.g. "stack_cube_300_90ep".
+on the same demonstrations: those that reach the goal in simulation with either version of the commands. "stove_pan_moved4" adds
+4 episodes per demonstration with new object positions (demo_augment.py). Runs with another training length get a suffix, e.g.
+"stack_cube_300_90ep".
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -40,13 +46,18 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 
 # The experiments of the report, one plan per team member. Bowl compares the two versions of the gripper commands on the same
-# demonstrations; the other two compare the methods on correct commands. Stack Cube has six times the data and trains longer, see README.
-METHODS = ["a2a", "h_a2a_v2b"]
+# demonstrations; Stove + Pan compares the demonstrations alone with additional episodes at new object positions; Stack Cube has six
+# times the data and trains longer, see README. A2A itself is not in the list because every v5 checkpoint contains it.
+METHODS = ["h_a2a_v5", "h_a2a_v2b"]
 PLANS = {
     "bowl": [{"task": "bowl", "gripper": "recorded", "common": "motion"}, {"task": "bowl", "gripper": "motion", "common": "recorded"}],
     "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
-    "stove_pan": [{"task": "stove_pan"}],
+    "stove_pan": [{"task": "stove_pan"}, {"task": "stove_pan", "moved": 4}],
 }
+# trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
+A2A_EVALUATIONS = [("", []), ("_th", ["--gripper_threshold"])]
+V5_EVALUATIONS = [(f"_{x}", ["--gripper_output", x]) for x in ("full", "scene", "path", "flow")] + [("_flow_th", ["--gripper_output", "flow", "--gripper_threshold"])]
+EVALUATIONS = {"a2a": A2A_EVALUATIONS, "a2a_os": A2A_EVALUATIONS, "a2a_noise": A2A_EVALUATIONS, "h_a2a_v5": V5_EVALUATIONS}
 
 
 def sh(cmd, log=None, env=None):
@@ -71,9 +82,10 @@ def store_copy(src: pathlib.Path, dst: pathlib.Path):
     os.replace(tmp, dst)
 
 
-def data_name(task, gripper, common=None) -> str:
+def data_name(task, gripper, common=None, moved=0) -> str:
     """Folder name of a data version, so that runs on different data never share a checkpoint or an episode file."""
-    return task if gripper == "motion" and not common else f"{task}_{gripper}" + ("_common" if common else "")
+    name = task if gripper == "motion" and not common else f"{task}_{gripper}" + ("_common" if common else "")
+    return name + (f"_moved{moved}" if moved else "")
 
 
 def common_subset(src: pathlib.Path, other: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
@@ -108,9 +120,11 @@ def common_subset(src: pathlib.Path, other: pathlib.Path, dst: pathlib.Path) -> 
     return dst
 
 
-def get_data(task, gripper, store, jobs) -> pathlib.Path:
-    zarr = ROOT / "data_policy" / f"h_a2a_{task}_{gripper}.zarr"
-    tar = store / "data" / f"{task}_{gripper}.zarr.tar"
+def get_data(task, gripper, store, jobs, moved=0) -> pathlib.Path:
+    """The training data of a task, with `moved` additional episodes per demonstration at new object positions."""
+    variant = f"_moved{moved}" if moved else ""
+    zarr = ROOT / "data_policy" / f"h_a2a_{task}_{gripper}{variant}.zarr"
+    tar = store / "data" / f"{task}_{gripper}{variant}.zarr.tar"
     if zarr.exists():
         return zarr
     zarr.parent.mkdir(exist_ok=True)
@@ -119,12 +133,16 @@ def get_data(task, gripper, store, jobs) -> pathlib.Path:
         subprocess.run(["tar", "xf", tar, "-C", zarr.parent], check=True)
         return zarr
     print(f"== data: replaying the demonstrations of {task} ({jobs} processes)", flush=True)
-    sh([sys.executable, HERE / "collect_task.py", "--task", task, "--gripper", gripper, "--jobs", str(jobs)], ROOT / "logs" / f"collect_{task}_{gripper}.log")
+    more = ["--copies", str(moved), "--move", "--variant", variant[1:]] if moved else []
+    sh([sys.executable, HERE / "collect_task.py", "--task", task, "--gripper", gripper, "--jobs", str(jobs), *more], ROOT / "logs" / f"collect_{task}_{gripper}{variant}.log")
     info = json.loads(zarr.with_suffix(".json").read_text())
-    print(f"== data: kept {info['kept']} of {info['replayed']} demonstrations, {info['frames']} frames", flush=True)
+    print(f"== data: kept {info['kept']} of {info['replayed']} demonstrations, {info['episodes']} episodes, {info['frames']} frames", flush=True)
     local = zarr.with_suffix(".tar")
     subprocess.run(["tar", "cf", local, "-C", zarr.parent, zarr.name, zarr.with_suffix(".json").name], check=True)
-    store_copy(local, tar)
+    if shutil.disk_usage(store).free < local.stat().st_size + 1e9:
+        print(f"== data: not copied to {store}, too little space there; a new session has to replay the demonstrations again", flush=True)
+    else:
+        store_copy(local, tar)
     local.unlink()
     return zarr
 
@@ -173,7 +191,7 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path:
 
 
 def preflight(task, methods, zarr, args):
-    """Train every method for a moment and roll one out, so that errors show up in minutes; then estimate the total time."""
+    """Train every method for a moment and roll each of its policies out once, so that errors show up in minutes; estimate the time."""
     tmp = ROOT / "il_outputs" / "multi" / "preflight"
     shutil.rmtree(tmp, ignore_errors=True)
     wall = {}
@@ -185,15 +203,22 @@ def preflight(task, methods, zarr, args):
         per_step = (wall[50] - wall[10]) / 40
         hours = per_step * 250 * args.epochs / 3600
         print(f"== preflight {method}: {per_step:.2f} s per step, about {hours:.1f} h per training, {hours * len(args.seeds):.1f} h for {len(args.seeds)} seeds", flush=True)
-    t0 = time.time()
-    sh([sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", tmp / methods[-1] / "checkpoints" / "1.ckpt", "--split", "dev", "--out", tmp / "eval", "--episodes", "0:1", "--device", args.device], tmp / "eval.log")
-    row = json.loads(open(tmp / "eval" / "episodes.jsonl").readline())
-    print(f"== preflight rollout: {row['steps']} steps in {row['wall_s']} s (simulator {row['sim_ms_mean']:.0f} ms per step). Preflight OK", flush=True)
+    policies = [(method, suffix, options) for method in methods for suffix, options in EVALUATIONS.get(method, [("", [])])]
+
+    def rollout(policy):
+        method, suffix, options = policy
+        out = tmp / f"eval_{method}{suffix}"
+        base = [sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", tmp / method / "checkpoints" / "1.ckpt", "--split", "dev", "--out", out, "--device", args.device]
+        sh([*base, "--episodes", "0:1", *options], tmp / f"{out.name}.log")
+        return json.loads(open(out / "episodes.jsonl").readline())
+
+    with ThreadPoolExecutor(min(3, args.eval_jobs)) as pool:
+        row = list(pool.map(rollout, policies))[-1]
+    print(f"== preflight rollouts: {len(policies)} policies, {row['steps']} steps in {row['wall_s']} s (simulator {row['sim_ms_mean']:.0f} ms per step). Preflight OK", flush=True)
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def evaluate(task, method, seed, ckpt, threshold, store, args):
-    name = method + ("_th" if threshold else "")
+def evaluate(task, name, seed, ckpt, options, store, args):
     rel = pathlib.Path("eval") / args.data / name / f"seed{seed}" / args.split
     if (store / rel / "summary.json").exists():
         return
@@ -201,7 +226,7 @@ def evaluate(task, method, seed, ckpt, threshold, store, args):
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     base = [sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", ckpt, "--split", args.split, "--out", out, "--device", args.device]
-    base += ["--gripper_threshold"] if threshold else []
+    base += options
     base += ["--video_every", "10"] if seed == 0 else []
     n, k = args.episodes, args.eval_jobs
     cuts = [round(i * n / k) for i in range(k + 1)]
@@ -236,7 +261,7 @@ def table(store, data, split):
         v = {int(p.parts[-3].removeprefix("seed")): json.loads(p.read_text())["success_release_aware"] for p in d.glob(f"seed*/{split}/summary.json")}
         if v:
             x = [v[k] for k in sorted(v)]
-            print(f"  {d.name:14s} mean {np.mean(x):.3f}  std {np.std(x, ddof=1) if len(x) > 1 else 0:.3f}  " + "  ".join(f"s{k} {v[k]:.2f}" for k in sorted(v)))
+            print(f"  {d.name:24s} mean {np.mean(x):.3f}  std {np.std(x, ddof=1) if len(x) > 1 else 0:.3f}  " + "  ".join(f"s{k} {v[k]:.2f}" for k in sorted(v)))
 
 
 def runs(args) -> list[argparse.Namespace]:
@@ -244,7 +269,7 @@ def runs(args) -> list[argparse.Namespace]:
     parts = PLANS[args.plan] if args.plan else [{}]
     out = [argparse.Namespace(**{**vars(args), **part}) for part in parts]
     for a in out:
-        a.data = data_name(a.task, a.gripper, a.common) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
+        a.data = data_name(a.task, a.gripper, a.common, a.moved) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
     return out
 
 
@@ -253,10 +278,11 @@ def main():
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument("--task", choices=list(SPECS))
     what.add_argument("--plan", choices=list(PLANS), help="the experiments of the report on this task, instead of --task, --gripper, --common and --epochs")
-    ap.add_argument("--methods", nargs="+", default=METHODS)
+    ap.add_argument("--methods", nargs="+", default=METHODS, help="names of configs/policy_config, for every part of a plan")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
     ap.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
+    ap.add_argument("--moved", type=int, default=0, help="additional training episodes per demonstration, with new object positions")
     ap.add_argument("--store", type=pathlib.Path, required=True)
     ap.add_argument("--split", choices=["test", "dev", "demos"], default="test", help="demos: the initial states seen in training")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)), help="simulator processes for data and evaluation")
@@ -273,7 +299,8 @@ def main():
     parts = runs(args)
     zarrs = []
     for a in parts:
-        zarr = get_data(a.task, a.gripper, a.store, a.jobs)
+        assert not (a.moved and a.common), "new object positions and shared demonstrations cannot be combined"
+        zarr = get_data(a.task, a.gripper, a.store, a.jobs, a.moved)
         if a.common:
             zarr = common_subset(zarr, get_data(a.task, a.common, a.store, a.jobs), zarr.with_name(f"h_a2a_{a.data}_{a.common}.zarr"))
         zarrs.append(zarr)
@@ -285,9 +312,8 @@ def main():
         for a, zarr in zip(parts, zarrs):
             for method in a.methods:
                 ckpt = train(a.task, method, seed, zarr, a.store, a)
-                evaluate(a.task, method, seed, ckpt, False, a.store, a)
-                if method in ("a2a", "a2a_os"):
-                    evaluate(a.task, method, seed, ckpt, True, a.store, a)
+                for suffix, options in EVALUATIONS.get(method, [("", [])]):
+                    evaluate(a.task, method + suffix, seed, ckpt, options, a.store, a)
             table(a.store, a.data, a.split)
     print("\nALL DONE")
 

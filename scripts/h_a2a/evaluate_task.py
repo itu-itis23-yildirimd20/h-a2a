@@ -4,6 +4,7 @@ Closed-loop image evaluation for any task of task_sim.py. Same protocol, logs an
 
     python scripts/h_a2a/evaluate_task.py --task stack_cube --ckpt <ckpt> --split test --out eval_outputs/multi/stack_cube/a2a/seed0/test
     ... --gripper_threshold          A2A-Th
+    ... --gripper_output flow        the A2A inside an H-A2A v5 checkpoint (with --gripper_threshold: its A2A-Th)
     ... --episodes 0:25              part of the states (several processes may share one --out)
 
 Success: the task checker holds after a commanded close and, where the task ends with a release, both measured fingers are
@@ -42,6 +43,7 @@ def main():
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--settle_steps", type=int, default=10)
     ap.add_argument("--gripper_threshold", action="store_true")
+    ap.add_argument("--gripper_output", choices=["full", "scene", "path", "flow"], help="h_a2a_v5: which of its networks moves the fingers (h_a2a_v5_policy.py)")
     ap.add_argument("--video_every", type=int, default=0)
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
@@ -56,6 +58,9 @@ def main():
     (args.out / "episodes").mkdir(parents=True, exist_ok=True)
     env = make_env(spec, camera=True, device=args.device)
     runner, info = ev.load_policy_runner(args.ckpt, env.scenario, args.device, args.out, task=spec.task)
+    if args.gripper_output:
+        assert hasattr(runner.policy, "gripper_output"), "this policy has only one gripper output"
+        runner.policy.gripper_output = args.gripper_output
     path, (lo, hi) = state_file(spec, args.split)
     init = load_traj(env, path)[0][lo:hi]
     a, b = map(int, args.episodes.split(":")) if args.episodes else (0, len(init))

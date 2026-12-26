@@ -31,16 +31,16 @@ if not OmegaConf.has_resolver("eval"):
 VARIANTS = ["h_a2a", "h_a2a_rho1", "h_a2a_rho8", "h_a2a_fullhist", "h_a2a_lambda05", "h_a2a_lambda20", "a2a_bce"]
 
 
-def load_cfg(policy):
+def load_cfg(policy, *overrides):
     with initialize_config_dir(config_dir=CONFIG_DIR, version_base=None):
         return compose(
             config_name="default_runner",
-            overrides=[f"policy_config={policy}", f"shape_meta.obs.head_cam.shape=[3,{IMG},{IMG}]"],
+            overrides=[f"policy_config={policy}", f"shape_meta.obs.head_cam.shape=[3,{IMG},{IMG}]", *overrides],
         )
 
 
-def make_policy(policy):
-    cfg = load_cfg(policy)
+def make_policy(policy, *overrides):
+    cfg = load_cfg(policy, *overrides)
     model = hydra.utils.instantiate(cfg.policy_config)
     from roboverse_learn.il.utils.normalize_util import get_image_range_normalizer
     from roboverse_learn.il.utils.normalizer import LinearNormalizer

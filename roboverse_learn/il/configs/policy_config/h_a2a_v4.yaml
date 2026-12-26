@@ -1,0 +1,10 @@
+# H-A2A v4: A2A's flow unchanged (arm and fingers together), decoder with two output types: arm joints (L1) and open / closed (BCE)
+defaults:
+  - a2a
+  - _self_
+
+_target_: roboverse_learn.il.policies.h_a2a.h_a2a_v4_policy.HA2AV4ImagePolicy
+finger_dims: [0, 1]      # RoboVerse joint_pos order: [finger1, finger2, joint1..7]
+lambda_g: 1.0            # weight of the open / closed loss relative to the arm reconstruction loss
+history_source: full     # full = 9-d flow source as in A2A, arm = fingers left out of the source
+history_noise_std: 0.0   # A2A-Noise uses 0.1

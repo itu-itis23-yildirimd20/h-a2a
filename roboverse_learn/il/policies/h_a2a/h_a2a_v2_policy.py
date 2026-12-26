@@ -68,7 +68,8 @@ class HA2AV2ImagePolicy(HA2AImagePolicy):
         nactions = self.normalizer["action"].normalize(raw_actions)
 
         k_star, b_prev = event_labels(
-            raw_actions, n_obs_steps=self.n_obs_steps, chunk=self.n_action_steps, finger_idx=self.finger_idx
+            raw_actions, n_obs_steps=self.n_obs_steps, chunk=self.n_action_steps, finger_idx=self.finger_idx,
+            executed_prev=batch.get("gripper_cmd_prev"),
         )
         z0, cond, head_in = self._encode(nobs, b_prev)
 

@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "h_a2a"))
 
 from state_study import H, NOBS, T, window_rows  # noqa: E402
+from demo_augment import disturb, shift_profile, smooth_noise  # noqa: E402
 from task_sim import ARM, JOINTS, SPECS, action_dict, action_matrix, pose_features, sample_states, trim_still_tail  # noqa: E402
 
 from roboverse_learn.il.policies.h_a2a.labels import window_positions  # noqa: E402
@@ -102,3 +103,57 @@ def test_select_episodes_keeps_whole_episodes_in_order():
     assert out["ends"].tolist() == [2, 6]
     for k in ("state", "objects", "action"):
         assert out[k][:, 0].tolist() == [0, 1, 5, 6, 7, 8]
+
+
+def fake_demo():
+    a = np.repeat(np.linspace(0, 1, 60)[:, None], 9, 1)  # every arm target is different, so a label can be traced to its step
+    a[:, :2] = 0.04
+    a[20:45, :2] = 0.0
+    return a
+
+
+def test_disturbed_replay_without_noise_only_waits_at_the_switches():
+    a = fake_demo()
+    labels, executed = disturb(a, np.random.default_rng(3), arm_std=0.0, max_delay=8)
+    np.testing.assert_array_equal(labels[:, 2:], executed[:, 2:])
+    steps = np.searchsorted(a[:, 2], labels[:, 2])
+    assert set(steps) == set(range(60)) and (np.diff(steps) >= 0).all()
+    waits = {t: int((steps == t).sum()) - 1 for t in range(60)}
+    assert {t for t, n in waits.items() if n} <= {20, 45} and max(waits.values()) <= 8 and sum(waits.values()) > 0
+    np.testing.assert_array_equal(labels, a[steps])  # the label is always the demonstrated command
+    late = labels[:, 0] != executed[:, 0]
+    assert late.sum() == waits[20] + waits[45] and set(steps[late]) <= {20, 45}
+    for t in (20, 45):  # late steps come first, then the switch happens
+        assert list(late[steps == t]) == [True] * waits[t] + [False]
+
+
+def test_disturbed_replay_changes_the_executed_arm_only():
+    a = fake_demo()
+    labels, executed = disturb(a, np.random.default_rng(0), arm_std=0.02, max_delay=0)
+    np.testing.assert_array_equal(labels, a)
+    np.testing.assert_array_equal(executed[:, :2], a[:, :2])
+    assert 0.0 < np.abs(executed[:, 2:] - a[:, 2:]).max() < 0.1
+
+
+def test_smooth_noise_is_smooth_and_has_the_wanted_size():
+    x = smooth_noise(np.random.default_rng(0), 20000, std=0.02)
+    assert 0.02 * 0.5 < x.std() < 0.02 * 0.65  # amplitude uniform in 0..1: rms 1/sqrt(3) at the knots, less between them
+    assert np.abs(np.diff(x, axis=0)).std() < 0.01
+    np.testing.assert_array_equal(x[0], 0.0)
+
+
+def test_shift_follows_the_grasped_object_and_then_the_target():
+    a = np.zeros((300, 9))
+    a[:, :2] = 0.04
+    for lo, hi in ((50, 100), (150, 158), (180, 270)):  # knob, a grasp that slips, second try
+        a[lo:hi, :2] = 0.0
+    pan, stove = np.array([0.02, -0.01]), np.zeros(2)
+    x = shift_profile(a, SPECS["stove_pan"], pan, stove)
+    np.testing.assert_array_equal(x[:101], 0.0)
+    np.testing.assert_allclose(x[140:192], np.tile(pan, (52, 1)))
+    np.testing.assert_allclose(x[258:], 0.0, atol=1e-12)
+    assert (np.abs(np.diff(x, axis=0)) < 1e-3).all()
+    plate = np.array([0.0, 0.03])
+    y = shift_profile(a[140:290], SPECS["bowl"], pan, plate)
+    np.testing.assert_array_equal(y[0], 0.0)
+    np.testing.assert_allclose(y[118:], np.tile(plate, (len(y) - 118, 1)))

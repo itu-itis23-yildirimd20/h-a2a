@@ -38,6 +38,7 @@ class TaskSpec:
     demos: tuple[int, int]  # demonstrations used for training
     needs_release: bool  # success requires an open gripper at the end
     cubes: tuple[str, ...] = ()  # objects that look the same after a quarter turn (state_study.py)
+    pick_event: int = 0  # number of gripper switches before the first grasp of `grasped` (demo_augment.py)
     # new initial states: box (x_lo, x_hi, y_lo, y_hi) per moving object. None = the file has spare demonstrations
     boxes: dict | None = field(default=None, hash=False)
     test_demos: tuple[int, int] | None = None
@@ -69,6 +70,7 @@ SPECS = {
         max_step=500,
         demos=(0, 50),
         needs_release=True,
+        pick_event=2,  # the stove knob is grasped and released first
         boxes={"chefmate_8_frypan": (-0.075, -0.025, -0.275, -0.225), "moka_pot": (0.025, 0.075, -0.025, 0.025)},
     ),
     "stack_cube": TaskSpec(

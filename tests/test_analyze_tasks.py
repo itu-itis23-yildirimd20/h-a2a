@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "h_a2a"))
 
-from analyze_tasks import compare, interval, load, report, sign_flip_test  # noqa: E402
+from analyze_tasks import compare, interval, load, report, sign_flip_test, trained  # noqa: E402
 
 
 def rows(successes, n=100):
@@ -47,10 +47,10 @@ def test_report_from_two_folders_and_duplicate_runs(tmp_path):
         write(b, "bowl", "h_a2a_v3", s, 90 + s)
     data = load([a, b], "test")
     assert [r["episode"] for r in data["bowl"]["a2a"][0]][:3] == [0, 1, 2]
-    assert compare(data["bowl"], "a2a", "h_a2a_v3")[1:] == (pytest.approx(2 / 252), "permutation")
-    assert compare(data["bowl"], "a2a", "a2a_th")[1:] == (pytest.approx(2 / 32), "sign flip")
+    assert compare(data["bowl"], "a2a", "h_a2a_v3")[2:] == (pytest.approx(2 / 252), "permutation")
+    assert compare(data["bowl"], "a2a", "a2a_th")[2:] == (pytest.approx(2 / 32), "sign flip")
     text = report(data)
-    assert "| a2a | 0.420 ± 0.016 |" in text and "| h_a2a_v3 − a2a | +0.500 | 0.008 | permutation |" in text
+    assert "| a2a | 0.420 ± 0.016 |" in text and "| h_a2a_v3 − a2a | +0.500 | +0.40 to +0.60 | 0.008 | permutation |" in text
     write(b, "bowl", "a2a", 0, 1)
     with pytest.raises(AssertionError, match="twice"):
         load([a, b], "test")
@@ -62,4 +62,18 @@ def test_data_versions_are_compared_method_by_method(tmp_path):
         write(tmp_path, "bowl_motion_common", "a2a", s, 90 + s)
         write(tmp_path, "bowl_recorded_common", "a2a_th", s, 90 + s)  # no counterpart yet
     text = report(load([tmp_path], "test"))
-    assert "| bowl | a2a | +0.500 | 0.008 | permutation |" in text and "| bowl | a2a_th |" not in text
+    assert "| bowl | a2a | +0.500 | +0.40 to +0.60 | 0.008 | permutation |" in text and "| bowl | a2a_th |" not in text
+
+
+def test_policies_of_one_checkpoint_are_compared_in_pairs(tmp_path):
+    assert [trained(m) for m in ("a2a_th", "h_a2a_v2b", "h_a2a_v5_full", "h_a2a_v5_flow_th", "h_a2a_v5_noise_path")] == ["a2a", "h_a2a_v2b", "h_a2a_v5", "h_a2a_v5", "h_a2a_v5_noise"]
+    for s, k in enumerate((30, 50, 70, 80, 90)):  # the trainings differ a lot, the two policies of each only by 5
+        write(tmp_path, "bowl", "h_a2a_v5_flow", s, k)
+        write(tmp_path, "bowl", "h_a2a_v5_full", s, k + 5)
+        write(tmp_path, "bowl", "h_a2a_v2b", s, k + 5)
+    runs = load([tmp_path], "test")["bowl"]
+    pair, separate = (compare(runs, "h_a2a_v5_flow", m) for m in ("h_a2a_v5_full", "h_a2a_v2b"))
+    assert pair[0] == pytest.approx(0.05) and separate[0] == pytest.approx(0.05)
+    assert (pair[3], separate[3]) == ("sign flip", "permutation")
+    assert 0 < pair[1][0] and separate[1][0] < 0 < separate[1][1]
+    assert "| h_a2a_v5_full − h_a2a_v5_flow | +0.050 |" in report({"bowl": runs})
