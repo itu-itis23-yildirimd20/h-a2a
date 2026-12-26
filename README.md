@@ -55,6 +55,9 @@ python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_
 python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_v2b --seeds 0 1 2 3 4 --store <folder>
 ```
 
+`--task stack_cube_300` trains Stack Cube on 300 demonstrations instead of 100: the cubes start in a large area, and in the state-based
+study success on new starts rises from 0.17 to 0.40 (one seed each).
+
 It collects the data, trains (30 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
 every finished piece to `<folder>`; running it again continues. A2A checkpoints are also evaluated with thresholded fingers (A2A-Th).
 The motionless end of a demonstration is cut before training: every Stack Cube file is padded to 248 steps, a median of 117 of

@@ -10,7 +10,7 @@ import gzip
 import os
 import pathlib
 import pickle
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 os.environ.setdefault("MUJOCO_GL", "egl")
 
@@ -87,6 +87,10 @@ SPECS = {
         dev_demos=(800, 900),
     ),
 }
+
+# The cubes start anywhere in a 35 x 50 cm area. In the state-based study A2A reaches 0.70 on the 99 starts it was trained on but
+# 0.17 on new ones, and 0.40 on new ones with 300 demonstrations (one seed each).
+SPECS["stack_cube_300"] = replace(SPECS["stack_cube"], key="stack_cube_300", demos=(0, 300))
 
 
 # ---------------------------------------------------------------------------------------- initial states
