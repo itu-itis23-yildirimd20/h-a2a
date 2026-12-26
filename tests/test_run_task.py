@@ -4,6 +4,7 @@ import json
 import pathlib
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -130,14 +131,18 @@ HANDS = [f"h_a2a_v5_{x}" for x in ("full", "flow", "flow_th", "flow_motion")]
 
 
 @pytest.mark.parametrize("overlap", [[], ["--overlap"]])
-def test_the_hand_check_trains_every_task_once_and_tries_the_hands_first(queue, overlap):
+def test_one_training_per_task_without_commands(queue, overlap):
     go, trained, evaluated, _ = queue
-    go("--plan", "hand_check", "--split", "dev", "--alone", "hand", *overlap)  # asked for: all methods, seeds 0 to 4
-    data = ["h_a2a_bowl_recorded_common_motionlabels_motion", "stove_pan_firm_motion_lost", "stack_cube_300_motion_lost"]
+    data = ["h_a2a_bowl_recorded_common_motionlabels_motion", "stove_pan_firm_motion_lost", "stack_cube_near_motion_lost"]
+    names = ["bowl_recorded_common_motionlabels", "stove_pan_firm_lost", "stack_cube_near_lost"]
+    go("--plan", "lost_commands", "--split", "dev", *overlap)  # asked for: all methods, seeds 0 to 4
     assert trained == [(d, "30", "h_a2a_v5", "0") for d in data]
-    names = ["bowl_recorded_common_motionlabels", "stove_pan_firm_lost", "stack_cube_300_lost"]
+    assert [(d, e.split()[0]) for d, e, _ in evaluated] == [(d, h) for d in names for h in HANDS]
+    assert [ckpt for _, _, ckpt in evaluated] == [str(t) for t in trained for _ in HANDS]  # every rollout uses the training of its own data
+    evaluated.clear()
+    go("--plan", "lost_commands", "--split", "dev", "--alone", "hand", *overlap)  # tried first, with the same trainings
     assert [(d, e.split()[0], e.endswith("hand alone")) for d, e, _ in evaluated] == [(d, h, alone) for d in names for alone in (True, False) for h in HANDS]
-    assert [ckpt for _, _, ckpt in evaluated] == [str(t) for t in trained for _ in range(8)]  # every rollout uses the training of its own data
+    assert len(trained) == 3
 
 
 def test_overlap_trains_while_the_last_training_is_tried_out(queue, monkeypatch):
@@ -158,7 +163,7 @@ def test_overlap_trains_while_the_last_training_is_tried_out(queue, monkeypatch)
     monkeypatch.setattr(run_task, "train", fake_train)
     monkeypatch.setattr(run_task, "evaluate", fake_evaluate)
     with pytest.raises(SystemExit, match="FAILED"):
-        go("--plan", "hand_check", "--overlap")
+        go("--plan", "lost_commands", "--overlap")
     assert len(trained) >= 2
 
 
@@ -172,9 +177,28 @@ def test_preflight_tries_every_policy_of_every_part(queue):
     hands = [x + "_hand" for x in whole if x not in ("h_a2a_v5_scene", "h_a2a_v5_path")]
     assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in [*whole, *hands, "h_a2a_v5_flow_arm"])
     evaluated.clear()
-    go("--plan", "hand_check", "--preflight", "--alone", "hand", "--overlap")  # the data of the other parts come later
+    go("--plan", "lost_commands", "--preflight", "--alone", "hand", "--overlap")  # the data of the other parts come later
     assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}{part}" for x in HANDS for part in ("", "_hand"))
     assert not store.exists()  # nothing of the check counts as a result
+
+
+def test_the_first_rollout_of_the_preflight_runs_by_itself(queue, monkeypatch):
+    """It downloads the objects of the task; two processes that do that at the same time stop each other."""
+    go, _, _, _ = queue
+    running, sh, together = [], run_task.sh, []
+
+    def slow_sh(cmd, *args, **kw):
+        if "evaluate_task.py" not in str(cmd[1]):
+            return sh(cmd, *args, **kw)
+        running.append(1)
+        time.sleep(0.05)
+        together.append(len(running))
+        sh(cmd, *args, **kw)
+        running.pop()
+
+    monkeypatch.setattr(run_task, "sh", slow_sh)
+    go("--plan", "stack_cube", "--seeds", "0", "--preflight", "--eval_jobs", "3")
+    assert together[0] == 1 and max(together) > 1
 
 
 def test_speed_is_read_from_the_progress_bar(tmp_path):
@@ -227,3 +251,17 @@ def test_a_failed_command_shows_its_log_and_stops(tmp_path, monkeypatch, capsys)
     with pytest.raises(SystemExit, match="FAILED \\(3\\)"):
         run_task.sh([sys.executable, "-c", "import sys; print('the reason'); sys.exit(3)"], tmp_path / "x.log")
     assert "the reason" in capsys.readouterr().out
+
+
+def test_data_are_copied_to_a_store_that_does_not_exist_yet(monkeypatch, tmp_path):
+    zarr = tmp_path / "data_policy" / "h_a2a_bowl_motion.zarr"
+
+    def collect(cmd, log):
+        zarr.mkdir()
+        zarr.with_suffix(".json").write_text(json.dumps({"kept": 1, "replayed": 1, "episodes": 1, "frames": 1}))
+
+    monkeypatch.setattr(run_task, "ROOT", tmp_path)
+    monkeypatch.setattr(run_task, "sh", collect)
+    store = tmp_path / "new" / "store"
+    assert run_task.get_data("bowl", "motion", store, 1) == zarr
+    assert (store / "data" / "bowl_motion.zarr.tar").exists()

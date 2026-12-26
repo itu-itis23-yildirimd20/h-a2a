@@ -66,11 +66,11 @@ PLANS = {
     "stove_pan": [{"task": "stove_pan_firm"}],
     "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
     "stack_cube_lost": [{"task": "stack_cube_300", "epochs": 90, "lost": True, "methods": ["h_a2a_v5"], "seeds": [0, 1, 2]}],
-    # not for the report: one training per task without gripper commands, to see whether the hand of H-A2A is ahead with cameras too
-    "hand_check": [
+    # one training per task without gripper commands, to see whether H-A2A is ahead with cameras too
+    "lost_commands": [
         {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels", **CHECK},
         {"task": "stove_pan_firm", "lost": True, **CHECK},
-        {"task": "stack_cube_300", "lost": True, **CHECK},
+        {"task": "stack_cube_near", "lost": True, **CHECK},
     ],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
@@ -206,7 +206,8 @@ def get_data(task, gripper, store, jobs, moved=0, lost=False) -> pathlib.Path:
     print(f"== data: kept {info['kept']} of {info['replayed']} demonstrations, {info['episodes']} episodes, {info['frames']} frames", flush=True)
     local = zarr.with_suffix(".tar")
     subprocess.run(["tar", "cf", local, "-C", zarr.parent, zarr.name, zarr.with_suffix(".json").name], check=True)
-    if shutil.disk_usage(store).free < local.stat().st_size + 1e9:
+    tar.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(tar.parent).free < local.stat().st_size + 1e9:
         print(f"== data: not copied to {store}, too little space there; a new session has to replay the demonstrations again", flush=True)
     else:
         store_copy(local, tar)
@@ -300,8 +301,10 @@ def preflight(task, methods, zarr, args):
         sh([*base, *which], tmp / f"{out.name}.log")
         return json.loads(open(out / "episodes.jsonl").readline())
 
+    row = rollout(policies[0])  # by itself: the first rollout downloads the objects of the task, and two processes cannot do that at the same time
     with ThreadPoolExecutor(min(3, args.eval_jobs)) as pool:
-        row = list(pool.map(rollout, policies))[-1]
+        for row in pool.map(rollout, policies[1:]):
+            pass
     print(f"== preflight rollouts: {len(policies)} policies, {row['steps']} steps in {row['wall_s']} s (simulator {row['sim_ms_mean']:.0f} ms per step). Preflight OK", flush=True)
     shutil.rmtree(tmp, ignore_errors=True)
 

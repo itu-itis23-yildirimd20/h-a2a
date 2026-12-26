@@ -108,6 +108,10 @@ def test_single_trainings_are_compared_start_by_start(tmp_path):
         write(tmp_path, "bowl_lost", f"h_a2a_v5_{method}", 0, hand, "dev_hand")
         write(tmp_path, "bowl_lost", f"h_a2a_v5_{method}", 0, whole, "dev")
     text = by_start(load([tmp_path], "dev"), load([tmp_path], "dev_hand"))
-    hand, whole = (line.split() for line in text.splitlines() if "bowl_lost" in line)
+    whole, hand = (line.split() for line in text.splitlines() if "bowl_lost" in line)
     assert hand == "bowl_lost 0.00 0.88 0.93 +93 -0, p < 0.001 +5 -0, p = 0.062".split()
     assert whole == "bowl_lost 0.05 0.90 0.90 +85 -0, p < 0.001 +0 -0, p = 1.000".split()
+    write(tmp_path, "bowl_lost", "a2a", 0, 5, "dev")
+    write(tmp_path, "stove_pan_firm", "a2a", 0, 5, "dev")  # an experiment without H-A2A has no line
+    only_whole = by_start(load([tmp_path], "dev"), {})
+    assert "hand alone" not in only_whole and "stove_pan_firm" not in only_whole and " ".join(whole) in " ".join(only_whole.split())

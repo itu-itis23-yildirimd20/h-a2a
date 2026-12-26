@@ -8,7 +8,7 @@ and policy time, then the success of the hand and of the arm by themselves (hand
 per-seed success rates, an exact permutation test for separate trainings and an exact sign-flip test for policies that come from the
 same checkpoints. With five seeds the smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
 
-With one training per method (run_task.py --plan hand_check) there are no seeds to compare. --by_start then compares H-A2A with the other
+With one training per method (run_task.py --plan lost_commands) there are no seeds to compare. --by_start then compares H-A2A with the other
 policies of the same checkpoint start by start, with an exact McNemar test. That says how sure the difference is for these trainings, not
 for new ones.
 
@@ -101,23 +101,24 @@ def mcnemar(ours, theirs):
 
 
 def by_start(data, hand) -> str:
-    """The policies of every v5 training next to each other: the hand alone, then the whole policy."""
+    """The policies of every v5 training next to each other: the whole task and, where it was measured, the hand alone."""
     names = {"_flow": "A2A", "_flow_th": "A2A-Th", "_flow_motion": "A2A-M", "_full": "H-A2A"}
     out = []
-    for title, results in (("The hand alone (the arm follows a path that is known to work)", hand), ("The whole task", data)):
-        out += [title, f"  {'':40s}" + "".join(f"{n:>9s}" for n in names.values()) + f"{'H-A2A against A2A':>24s}{'against A2A-Th':>24s}"]
+    for title, results in (("The whole task", data), ("The hand alone (the arm follows a path that is known to work)", hand)):
+        lines = []
         for task, runs in results.items():
-            if task not in hand:  # an experiment without this comparison
-                continue
             solved = {s: {(seed, r["episode"]): bool(r[KEY]) for seed, rows in runs.get(f"h_a2a_v5{s}", {}).items() for r in rows} for s in names}
+            if not solved["_full"]:
+                continue
             line = f"  {task:40s}" + "".join(f"{np.mean(list(x.values())):9.2f}" if x else f"{'':9s}" for x in solved.values())
             for rival in ("_flow", "_flow_th"):
                 same = sorted(solved["_full"].keys() & solved[rival].keys())
                 if same:
                     won, lost, p = mcnemar(*([x[k] for k in same] for x in (solved["_full"], solved[rival])))
                     line += f"{f'+{won} -{lost}, p ' + ('< 0.001' if p < 0.001 else f'= {p:.3f}'):>24s}"
-            out.append(line)
-        out.append("")
+            lines.append(line)
+        if lines:
+            out += [title, f"  {'':40s}" + "".join(f"{n:>9s}" for n in names.values()) + f"{'H-A2A against A2A':>24s}{'against A2A-Th':>24s}", *lines, ""]
     return "\n".join([*out, "+a -b: starts that only H-A2A solves, and that only the other one solves. p: exact McNemar test."])
 
 
