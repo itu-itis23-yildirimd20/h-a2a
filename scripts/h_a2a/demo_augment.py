@@ -136,6 +136,26 @@ def shift_profile(actions: np.ndarray, spec: TaskSpec, grasped: np.ndarray, targ
     return np.stack([np.interp(np.arange(len(actions)), t, v[:, i]) for i in range(2)], 1)
 
 
+def shift_path(ik: HandIK, spec: TaskSpec, actions: np.ndarray, shift: dict[str, np.ndarray]) -> np.ndarray | None:
+    """(T, 9) targets of a demonstration for objects moved by shift (name: x, y), or None when the inverse kinematics finds no exact solution."""
+    zero = np.zeros(2)
+    offsets = shift_profile(actions, spec, shift.get(spec.grasped, zero), shift.get(spec.target, zero))
+    out = actions.copy()
+    for t in np.flatnonzero(np.abs(offsets).max(1) > 1e-7):
+        pos, quat = ik.pose(actions[t, 2:])
+        out[t, 2:], error = ik.solve(actions[t, 2:], pos + [*offsets[t], 0.0], quat)
+        if error > 2e-3:
+            return None
+    return out
+
+
+def shift_start(path: np.ndarray, delta: np.ndarray) -> np.ndarray:
+    """The same targets for an arm that starts delta away; the difference fades out in 40 steps."""
+    out = path.copy()
+    out[:, 2:] += delta * np.clip(1.0 - np.arange(len(out)) / 40.0, 0.0, None)[:, None]
+    return out
+
+
 def move_demo(ik: HandIK, spec: TaskSpec, init_state: dict, actions: np.ndarray, rng, arm: tuple[np.ndarray, ...]):
     """
     A demonstration for new object positions (uniform in spec.boxes) and a new arm start: (initial state, (T, 9) targets), or None
@@ -151,22 +171,16 @@ def move_demo(ik: HandIK, spec: TaskSpec, init_state: dict, actions: np.ndarray,
         shift[name] = new - pos[:2].numpy()
         pos[:2] = torch.as_tensor(new)
         state["objects"][name]["pos"] = pos
-    zero = np.zeros(2)
-    offsets = shift_profile(actions, spec, shift.get(spec.grasped, zero), shift.get(spec.target, zero))
-    out = actions.copy()
-    for t in np.flatnonzero(np.abs(offsets).max(1) > 1e-7):
-        pos, quat = ik.pose(actions[t, 2:])
-        out[t, 2:], error = ik.solve(actions[t, 2:], pos + [*offsets[t], 0.0], quat)
-        if error > 2e-3:
-            return None
+    path = shift_path(ik, spec, actions, shift)
+    if path is None:
+        return None
     mean, std, low, high = arm
     dof = state["robots"][ROBOT]["dof_pos"]
     start = np.clip(rng.normal(mean, std), low, high)
     delta = start - np.array([float(dof[j]) for j in ARM])
     for j, v in zip(ARM, start):
         dof[j] = torch.full_like(dof[j], v) if torch.is_tensor(dof[j]) else np.full_like(dof[j], v)
-    out[:, 2:] += delta * np.clip(1.0 - np.arange(len(out)) / 40.0, 0.0, None)[:, None]  # the new start fades out in 40 steps
-    return state, out
+    return state, shift_start(path, delta)
 
 
 # ---------------------------------------------------------------------------------------- shared by collect_task.py and state_study.py

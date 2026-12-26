@@ -268,10 +268,12 @@ def grip_point_fn(body_names):
     return (lambda body_state: body_state[0, idx, :3].mean(0).cpu().numpy()), label
 
 
-def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, want_video, grasped=BOWL, target=PLATE, needs_release=True, poses=()):
+def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, want_video, grasped=BOWL, target=PLATE, needs_release=True, poses=(), arm_path=None, right_fingers=None):
     """
     grasped / target: object names logged as "bowl" / "plate" (other tasks reuse the same metrics).
     poses: names of objects whose position and orientation (w, x, y, z) are also logged at every step, (T, objects, 7).
+    arm_path: (T, joints) targets for the arm instead of the policy's, the policy moves only the fingers (hand_or_arm.py).
+    right_fingers: (joints, position of the grasped object) -> finger target, instead of the policy's, which moves only the arm (hand_or_arm.py).
     """
     import torch
 
@@ -298,6 +300,12 @@ def run_episode(env, policy_runner, init_state, joint_names, finger_cols, args, 
             action = threshold_gripper(action, joint_names)
         elif rule:
             action = motion_gripper(action, joint_names, rule)
+        if arm_path is not None:
+            now = arm_path[min(step, len(arm_path) - 1)]
+            action[0][ROBOT]["dof_pos_target"].update({jn: float(now[k]) for k, jn in enumerate(joint_names) if k not in finger_cols})
+        if right_fingers is not None:
+            opening = right_fingers(qpos, obs.objects[grasped].root_state[0, :3].cpu().numpy())
+            action[0][ROBOT]["dof_pos_target"].update({joint_names[k]: opening for k in finger_cols})
         sync()
         t1 = time.perf_counter()
         obs, _, success, _, _ = env.step(action)

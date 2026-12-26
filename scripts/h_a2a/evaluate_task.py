@@ -6,6 +6,8 @@ Closed-loop image evaluation for any task of task_sim.py. Same protocol, logs an
     ... --gripper_threshold          A2A-Th: closed iff the predicted finger target is below 0.02 m
     ... --gripper_motion             A2A-M: closes and opens when the predicted finger targets start to move, for objects of any width
     ... --gripper_output flow        the A2A inside an H-A2A v5 checkpoint (with --gripper_threshold: its A2A-Th, with --gripper_motion: its A2A-M)
+    ... --alone hand                 the arm follows a path that is known to work, the policy moves only the fingers (hand_or_arm.py)
+    ... --alone arm                  the policy moves only the arm, the fingers switch by themselves at the right moment (hand_or_arm.py)
     ... --episodes 0:25              part of the states (several processes may share one --out)
 
 Success: the task checker holds after a commanded close and, where the task ends with a release, both measured fingers are
@@ -26,6 +28,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import evaluate as ev
 import numpy as np
+from demo_augment import HandIK
+from hand_or_arm import EXTRA_STEPS, RightFingers, solutions
 from task_sim import JOINTS, ROBOT, ROOT, SPECS, load_traj, make_env, state_file
 
 
@@ -47,6 +51,7 @@ def main():
     rule.add_argument("--gripper_threshold", action="store_true")
     rule.add_argument("--gripper_motion", action="store_true")
     ap.add_argument("--gripper_output", choices=["full", "scene", "path", "flow"], help="h_a2a_v5: which of its networks moves the fingers (h_a2a_v5_policy.py)")
+    ap.add_argument("--alone", choices=["hand", "arm"])
     ap.add_argument("--video_every", type=int, default=0)
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
@@ -67,6 +72,9 @@ def main():
     path, (lo, hi) = state_file(spec, args.split)
     init = load_traj(env, path)[0][lo:hi]
     a, b = map(int, args.episodes.split(":")) if args.episodes else (0, len(init))
+    known = solutions(args.task, args.split) if args.alone else None
+    assert args.alone != "arm" or not spec.pick_event, "the arm alone is only defined for tasks with one grasp"
+    ik = HandIK(env) if args.alone == "arm" else None
     done = {r["episode"] for r in read_rows(args.out)}
     if done:  # an interrupted evaluation continues, but only with the same checkpoint
         before = json.loads((args.out / "config.json").read_text())["ckpt"]
@@ -77,11 +85,17 @@ def main():
     config = {k: str(v) for k, v in vars(args).items() if not k.startswith("_")} | {"states_file": path, "range": [lo, hi], "checkpoint": info, "grip_point": grip, "poses": spec.objects}
     (args.out / "config.json").write_text(json.dumps(config, indent=2))
     for ep in range(a, min(b, len(init))):
-        if ep in done:
+        if ep in done or (known and known[ep] is None):
             continue
+        parts = {}
+        if args.alone == "hand":
+            parts["arm_path"] = known[ep]["path"]
+            args.max_step = len(known[ep]["path"]) + EXTRA_STEPS
+        elif args.alone == "arm":
+            parts["right_fingers"] = RightFingers(ik, known[ep])
         t0 = time.time()
         video = bool(args.video_every) and ep % args.video_every == 0
-        log, frames = ev.run_episode(env, runner, init[ep], list(JOINTS), [0, 1], args, video, spec.grasped, spec.target, spec.needs_release, spec.objects)
+        log, frames = ev.run_episode(env, runner, init[ep], list(JOINTS), [0, 1], args, video, spec.grasped, spec.target, spec.needs_release, spec.objects, **parts)
         m = {"episode": ep, **ev.episode_metrics(log, [0, 1], args.settle_steps), "wall_s": round(time.time() - t0, 1)}
         np.savez_compressed(args.out / "episodes" / f"{ep:04d}.npz", **log)
         if frames:
