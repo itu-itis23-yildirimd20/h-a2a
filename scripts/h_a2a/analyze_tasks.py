@@ -91,6 +91,16 @@ def report(data) -> str:
         if lines:
             out += ["", "| comparison | difference | two-sided p | test |", "| --- | --- | --- | --- |", *lines]
         out.append("")
+    lines = []
+    for name in data:
+        fixed = name.replace("_recorded_common", "_motion_common")
+        if name.endswith("_recorded_common") and fixed in data:
+            for m in data[name]:
+                c = compare({"before": data[name][m], "after": data[fixed].get(m, {})}, "before", "after")
+                if c:
+                    lines.append(f"| {fixed.removesuffix('_motion_common')} | {m} | {c[0]:+.3f} | {c[1]:.3f} | {c[2]} |")
+    if lines:
+        out += ["## Recovered minus recorded gripper commands, same demonstrations", "", "| task | method | difference | two-sided p | test |", "| --- | --- | --- | --- | --- |", *lines, ""]
     return "\n".join(out)
 
 

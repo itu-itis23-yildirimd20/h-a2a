@@ -54,3 +54,12 @@ def test_report_from_two_folders_and_duplicate_runs(tmp_path):
     write(b, "bowl", "a2a", 0, 1)
     with pytest.raises(AssertionError, match="twice"):
         load([a, b], "test")
+
+
+def test_data_versions_are_compared_method_by_method(tmp_path):
+    for s in range(5):
+        write(tmp_path, "bowl_recorded_common", "a2a", s, 40 + s)
+        write(tmp_path, "bowl_motion_common", "a2a", s, 90 + s)
+        write(tmp_path, "bowl_recorded_common", "a2a_th", s, 90 + s)  # no counterpart yet
+    text = report(load([tmp_path], "test"))
+    assert "| bowl | a2a | +0.500 | 0.008 | permutation |" in text and "| bowl | a2a_th |" not in text
