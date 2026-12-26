@@ -61,7 +61,10 @@ def queue(tmp_path, monkeypatch):
     monkeypatch.setattr(run_task, "slim_checkpoint", lambda src, dst: dst.write_text(src.read_text()))
     monkeypatch.setattr(run_task, "get_data", lambda task, gripper, store, jobs, moved=0, lost=False: tmp_path / f"{task}_{gripper}{moved or ''}{'_lost' * lost}.zarr")
     monkeypatch.setattr(run_task, "common_subset", lambda src, other, dst: dst)
-    monkeypatch.setattr(run_task, "evaluate", lambda task, name, seed, ckpt, options, store, args: evaluated.append((args.data, " ".join([name, *options]), ckpt.read_text())))
+    monkeypatch.setattr(run_task, "known_starts", lambda task, args: [3, 4])
+    monkeypatch.setattr(
+        run_task, "evaluate", lambda task, name, seed, ckpt, options, store, args, part=None: evaluated.append((args.data, " ".join([name, *options, *[f"{part} alone"] * bool(part)]), ckpt.read_text()))
+    )
 
     def go(*argv):
         monkeypatch.setattr(sys, "argv", ["run_task.py", "--store", str(tmp_path / "store"), *argv])
@@ -93,24 +96,44 @@ def test_one_training_of_v5_is_evaluated_as_five_policies(queue):
     assert len({ckpt for _, _, ckpt in evaluated[:6]}) == 1
 
 
+@pytest.mark.parametrize("task, arm", [("bowl", ["h_a2a_v5_flow"]), ("stove_pan_firm", [])])  # Stove + Pan has two grasps
+def test_hand_and_arm_by_themselves(queue, task, arm):
+    go, trained, evaluated, _ = queue
+    go("--task", task, "--methods", "h_a2a_v5", "h_a2a_v2b", "--seeds", "3", "--alone")
+    tried = {part: [e.split()[0] for _, e, _ in evaluated if e.endswith(f"{part} alone")] for part in ("hand", "arm")}
+    assert tried["hand"] == ["h_a2a_v5_full", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b"]
+    assert tried["arm"] == arm and len(trained) == 2 and len(evaluated) == 7 + 5 + len(arm)
+
+
 def test_plans_run_every_part_seed_by_seed(queue):
     go, trained, evaluated, store = queue
     go("--plan", "bowl", "--seeds", "0", "1")
     assert [(m, s) for _, _, m, s in trained] == [(m, s) for s in "01" for _ in range(2) for m in ("h_a2a_v5", "h_a2a_v2b")]
-    assert [d for d, _, _, _ in trained[:4]] == ["bowl_motion"] * 2 + ["bowl_motion_lost"] * 2
+    assert [d for d, _, _, _ in trained[:4]] == ["h_a2a_bowl_motion_common_recorded"] * 2 + ["h_a2a_bowl_recorded_common_motionlabels_motion"] * 2
     assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 7
     go("--plan", "stove_pan", "--seeds", "0", "--methods", "h_a2a_v5")
-    assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0"), ("stove_pan_firm_motion_lost", "30", "h_a2a_v5", "0")]
+    assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0")]
     go("--plan", "stack_cube", "--seeds", "0", "--methods", "a2a")
-    assert trained[10:] == [("stack_cube_300_motion", "90", "a2a", "0"), ("stack_cube_300_motion_lost", "90", "a2a", "0")]
-    assert {p.name for p in (store / "runs").iterdir()} == {"bowl", "bowl_lost", "stove_pan_firm", "stove_pan_firm_lost", "stack_cube_300_90ep", "stack_cube_300_lost_90ep"}
+    assert trained[9:] == [("stack_cube_300_motion", "90", "a2a", "0")]
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_motion_common", "bowl_recorded_common_motionlabels", "stove_pan_firm", "stack_cube_300_90ep"}
+
+
+def test_a_part_of_a_plan_can_ask_for_fewer_seeds_and_methods(queue):
+    go, trained, evaluated, _ = queue
+    go("--plan", "stack_cube_lost")  # asked for: all methods, seeds 0 to 4
+    assert trained == [("stack_cube_300_motion_lost", "90", "h_a2a_v5", s) for s in "012"]
+    assert {d for d, _, _ in evaluated} == {"stack_cube_300_lost_90ep"}
 
 
 def test_preflight_tries_every_policy_of_every_part(queue):
     go, trained, evaluated, store = queue
-    go("--plan", "stove_pan", "--seeds", "0", "--preflight")
-    names = [f"eval_{x}" for x in ("h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b")]
-    assert sorted(n for _, n, _ in evaluated) == sorted(names * 2)
+    whole = ["h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion", "h_a2a_v2b"]
+    go("--plan", "bowl", "--seeds", "0", "--preflight")
+    assert sorted(n for _, n, _ in evaluated) == sorted([f"eval_{x}" for x in whole] * 2)
+    evaluated.clear()
+    go("--plan", "stack_cube", "--seeds", "0", "--preflight", "--alone")
+    hands = [x + "_hand" for x in whole if x not in ("h_a2a_v5_scene", "h_a2a_v5_path")]
+    assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in [*whole, *hands, "h_a2a_v5_flow_arm"])
     assert not store.exists()  # nothing of the check counts as a result
 
 

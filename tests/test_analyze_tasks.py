@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" / "h_a2a"))
 
-from analyze_tasks import compare, interval, load, report, sign_flip_test, trained  # noqa: E402
+from analyze_tasks import compare, interval, load, parts, report, sign_flip_test, trained  # noqa: E402
 
 
 def rows(successes, n=100):
@@ -19,8 +19,8 @@ def rows(successes, n=100):
     ]
 
 
-def write(store, task, method, seed, successes):
-    d = store / "eval" / task / method / f"seed{seed}" / "test"
+def write(store, task, method, seed, successes, split="test"):
+    d = store / "eval" / task / method / f"seed{seed}" / split
     d.mkdir(parents=True)
     (d / "episodes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in reversed(rows(successes))))
 
@@ -63,7 +63,10 @@ def test_data_versions_are_compared_method_by_method(tmp_path):
         write(tmp_path, "bowl_recorded_common", "a2a_th", s, 90 + s)  # no counterpart yet
         write(tmp_path, "stack_cube_300_lost_90ep", "h_a2a_v5_full", s, 20 + s)
         write(tmp_path, "stack_cube_300_90ep", "h_a2a_v5_full", s, 70 + s)
+        write(tmp_path, "bowl_recorded_common_motionlabels", "h_a2a_v5_full", s, 30 + s)
+        write(tmp_path, "bowl_motion_common", "h_a2a_v5_full", s, 60 + s)
     text = report(load([tmp_path], "test"))
+    assert "| bowl | h_a2a_v5_full | +0.300 |" in text
     assert "| bowl | a2a | +0.500 | +0.40 to +0.60 | 0.008 | permutation |" in text and "| bowl | a2a_th |" not in text
     assert "| stack_cube_300_90ep | h_a2a_v5_full | +0.500 |" in text
 
@@ -82,3 +85,17 @@ def test_policies_of_one_checkpoint_are_compared_in_pairs(tmp_path):
     assert (pair[3], separate[3]) == ("sign flip", "permutation")
     assert 0 < pair[1][0] and separate[1][0] < 0 < separate[1][1]
     assert "| h_a2a_v5_full − h_a2a_v5_flow | +0.050 |" in report({"bowl": runs})
+
+
+def test_hand_and_arm_stand_next_to_the_whole_policy(tmp_path):
+    for s in (0, 1):
+        for m, whole, hand in (("h_a2a_v5_full", 70, 99), ("h_a2a_v5_flow", 0, 1), ("h_a2a_v5_path", 60, None), ("h_a2a_v2b", 50, 80)):
+            write(tmp_path, "stack_cube_300_lost_90ep", m, s, whole)
+            if hand:
+                write(tmp_path, "stack_cube_300_lost_90ep", m, s, hand, "test_hand")
+        write(tmp_path, "stack_cube_300_lost_90ep", "h_a2a_v5_flow", s, 72, "test_arm")
+    data, hand, arm = (load([tmp_path], x) for x in ("test", "test_hand", "test_arm"))
+    assert sorted(data["stack_cube_300_lost_90ep"]) == ["h_a2a_v2b", "h_a2a_v5_flow", "h_a2a_v5_full", "h_a2a_v5_path"]  # the splits stay apart
+    text = parts(data, hand, arm)
+    for row in ("h_a2a_v5_full | 0.700 | 0.990 | 0.720", "h_a2a_v5_flow | 0.000 | 0.010 | 0.720", "h_a2a_v5_path | 0.600 |  | 0.720", "h_a2a_v2b | 0.500 | 0.800 |  |"):
+        assert f"| stack_cube_300_lost_90ep | {row}" in text

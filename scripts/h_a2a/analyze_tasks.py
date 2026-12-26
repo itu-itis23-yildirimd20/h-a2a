@@ -4,7 +4,7 @@ Tables for the report from the results folder that run_task.py fills (one folder
     python scripts/h_a2a/analyze_tasks.py --store <folder> [<folder> ...] --out docs/h_a2a/three_tasks
 
 Per task and method: success per seed, mean and standard deviation over seeds, a 95% interval, failure types, gripper switches
-and policy time. Comparisons with A2A and A2A-Th, trained alone or as part of H-A2A v5: difference, its 95% interval, and a test on the
+and policy time, then the success of the hand and of the arm by themselves (hand_or_arm.py) where run_task.py --alone measured them. Comparisons with A2A and A2A-Th, trained alone or as part of H-A2A v5: difference, its 95% interval, and a test on the
 per-seed success rates, an exact permutation test for separate trainings and an exact sign-flip test for policies that come from the
 same checkpoints. With five seeds the smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
 
@@ -91,6 +91,21 @@ def references(runs):
     return [m for m in runs if m in ("a2a", "a2a_th", "a2a_motion") or m.endswith(("_flow", "_flow_th", "_flow_motion"))]
 
 
+def success(by_seed) -> str:
+    return f"{outcomes(by_seed).mean():.3f}" if by_seed else ""
+
+
+def parts(data, hand, arm) -> str:
+    """Success of the whole policy next to that of its hand alone and its arm alone, which all policies of one checkpoint share."""
+    out = ["## Hand and arm by themselves", "", "| task | method | whole policy | hand alone | arm alone |", "| --- | --- | --- | --- | --- |"]
+    for task, runs in data.items():
+        for m in runs:
+            h, a = hand.get(task, {}).get(m), next((v for k, v in arm.get(task, {}).items() if trained(k) == trained(m)), None)
+            if h or a:
+                out.append(f"| {task} | {m} | {success(runs[m])} | {success(h)} | {success(a)} |")
+    return "\n".join([*out, ""])
+
+
 def report(data) -> str:
     out = []
     for task, runs in data.items():
@@ -117,7 +132,7 @@ def report(data) -> str:
         out.append("")
     lines = []
     for name in data:
-        fixed = name.replace("_recorded_common", "_motion_common").replace("_lost", "")
+        fixed = name.replace("_recorded_common_motionlabels", "_motion_common").replace("_recorded_common", "_motion_common").replace("_lost", "")
         if fixed != name and fixed in data:
             for m in data[name]:
                 c = compare({"before": data[name][m], "after": data[fixed].get(m, {})}, "before", "after")
@@ -134,7 +149,10 @@ def main():
     ap.add_argument("--split", choices=["test", "dev"], default="test")
     ap.add_argument("--out", type=pathlib.Path, help="folder for results.md")
     args = ap.parse_args()
-    text = report(load(args.store, args.split))
+    data, hand, arm = (load(args.store, args.split + part) for part in ("", "_hand", "_arm"))
+    text = report(data)
+    if hand or arm:
+        text += "\n" + parts(data, hand, arm) + "\n# The hand alone\n\n" + report(hand)
     print(text)
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)

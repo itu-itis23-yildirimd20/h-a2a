@@ -19,13 +19,16 @@ network ("h_a2a_v5_full", the method, and its ablations "h_a2a_v5_scene" and "h_
     <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only), training log, GPU type
     <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs),
                                                   videos/ (every tenth episode of seed 0)
+    <store>/eval/<data>/<method>/seed<k>/<split>_hand/, <split>_arm/   the same with --alone: the policy moves only the fingers, or only
+                                                  the arm, and the other part is one that is known to work (hand_or_arm.py)
 
 <data> is the task's name for the normal data, in which the finger targets are gripper commands (recovered from the finger motion where the
 file has none). Other versions get their own name: "bowl_lost" has the same images, joints and arm targets as "bowl", but the finger targets
 are finger positions, as in RoboVerse's LIBERO files (collect_task.py --lost). "bowl_recorded" for --gripper recorded, where the robot also
 executes these positions, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train on the demonstrations
 that reach the goal either way. "stove_pan_firm_moved4" adds 4 episodes per demonstration with new object positions (demo_augment.py). Runs
-with another training length get a suffix, e.g. "stack_cube_300_90ep".
+with another training length get a suffix, e.g. "stack_cube_300_90ep". A plan can add its own suffix: "bowl_recorded_common_motionlabels"
+keeps these trainings apart from earlier ones, in which H-A2A v5 learned its commands from the 0.02 m rule.
 """
 
 from __future__ import annotations
@@ -49,19 +52,29 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 POLL = 20  # seconds between two looks at a running training
 
-# The experiments of the report, one plan per team member: every task with its gripper commands and with these commands lost. Stove + Pan
-# runs with fingers that do not let the pan turn (task_sim.py); Stack Cube has six times the data and trains longer, see README. A2A
-# itself is not in the list because every v5 checkpoint contains it.
+# The experiments of the report. Every task runs with right gripper commands. Bowl also runs on the released file as it is, where the
+# commands are lost, with the same demonstrations; Stack Cube also with its commands removed in the same way, because the cube is as wide
+# as the threshold of A2A-Th. Stove + Pan has fingers that do not let the pan turn (task_sim.py); Stack Cube has six times the data and
+# trains longer, see README. A2A itself is not in the list because every v5 checkpoint contains it.
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
 PLANS = {
-    "bowl": [{"task": "bowl"}, {"task": "bowl", "lost": True}],
-    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}, {"task": "stack_cube_300", "epochs": 90, "lost": True}],
-    "stove_pan": [{"task": "stove_pan_firm"}, {"task": "stove_pan_firm", "lost": True}],
+    "bowl": [{"task": "bowl", "common": "recorded"}, {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels"}],
+    "stove_pan": [{"task": "stove_pan_firm"}],
+    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
+    "stack_cube_lost": [{"task": "stack_cube_300", "epochs": 90, "lost": True, "methods": ["h_a2a_v5"], "seeds": [0, 1, 2]}],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
 A2A_EVALUATIONS = [("", []), ("_th", ["--gripper_threshold"]), ("_motion", ["--gripper_motion"])]
 V5_EVALUATIONS = [(f"_{x}", ["--gripper_output", x]) for x in ("full", "scene", "path")] + [(f"_flow{suffix}", ["--gripper_output", "flow", *rule]) for suffix, rule in A2A_EVALUATIONS]
 EVALUATIONS = {"a2a": A2A_EVALUATIONS, "a2a_os": A2A_EVALUATIONS, "a2a_noise": A2A_EVALUATIONS, "h_a2a_v5": V5_EVALUATIONS}
+
+
+def alone(task, suffix) -> list[str]:
+    """The parts of a policy that --alone tries by themselves (hand_or_arm.py)."""
+    parts = [] if suffix in ("_scene", "_path") else ["hand"]  # not for the ablations
+    if suffix == "_flow" and not SPECS[task].pick_event:  # one arm test per v5 checkpoint, all its policies have the same arm
+        parts.append("arm")
+    return parts
 
 
 def sh(cmd, log=None, env=None, watch=None):
@@ -263,13 +276,18 @@ def preflight(task, methods, zarr, args):
         per_step = seconds_per_step(log) * args.micro
         hours = per_step * 250 * args.epochs / 3600
         print(f"== preflight {method}: {per_step:.2f} s per step, about {hours:.1f} h per training, {hours * len(args.seeds):.1f} h for {len(args.seeds)} seeds", flush=True)
-    policies = [(method, suffix, options) for method in methods for suffix, options in EVALUATIONS.get(method, [("", [])])]
+    policies = [(method, suffix, options, None) for method in methods for suffix, options in EVALUATIONS.get(method, [("", [])])]
+    if args.alone:
+        starts = known_starts(task, args)
+        print(f"== preflight: a known path of the arm for {len(starts)} of {args.episodes} {args.split} states", flush=True)
+        policies += [(method, suffix, options, part) for method, suffix, options, _ in policies for part in alone(task, suffix)]
 
     def rollout(policy):
-        method, suffix, options = policy
-        out = tmp / f"eval_{method}{suffix}"
-        base = [sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", tmp / method / "checkpoints" / "1.ckpt", "--split", "dev", "--out", out, "--device", args.device]
-        sh([*base, "--episodes", "0:1", *options], tmp / f"{out.name}.log")
+        method, suffix, options, part = policy
+        out = tmp / f"eval_{method}{suffix}{f'_{part}' if part else ''}"
+        base = [sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", tmp / method / "checkpoints" / "1.ckpt", "--out", out, "--device", args.device, *options]
+        which = ["--split", args.split, "--episodes", f"{starts[0]}:{starts[0] + 1}", "--alone", part] if part else ["--split", "dev", "--episodes", "0:1"]
+        sh([*base, *which], tmp / f"{out.name}.log")
         return json.loads(open(out / "episodes.jsonl").readline())
 
     with ThreadPoolExecutor(min(3, args.eval_jobs)) as pool:
@@ -278,8 +296,18 @@ def preflight(task, methods, zarr, args):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def evaluate(task, name, seed, ckpt, options, store, args):
-    rel = pathlib.Path("eval") / args.data / name / f"seed{seed}" / args.split
+def known_starts(task, args) -> list[int]:
+    """The start states with a known path of the arm. The first call looks for the paths, which takes minutes."""
+    from hand_or_arm import solutions, solutions_file
+
+    if not solutions_file(task, args.split).exists():  # in its own process, which frees the simulator afterwards
+        sh([sys.executable, HERE / "hand_or_arm.py", "--task", task, "--split", args.split], ROOT / "logs" / f"known_paths_{task}_{args.split}.log")
+    return [i for i, x in enumerate(solutions(task, args.split)[: args.episodes]) if x is not None]
+
+
+def evaluate(task, name, seed, ckpt, options, store, args, part=None):
+    """part: None = the whole policy, "hand" or "arm" = only this part of it (hand_or_arm.py)."""
+    rel = pathlib.Path("eval") / args.data / name / f"seed{seed}" / (f"{args.split}_{part}" if part else args.split)
     if (store / rel / "summary.json").exists():
         return
     out = ROOT / "eval_outputs" / "multi" / rel
@@ -287,8 +315,9 @@ def evaluate(task, name, seed, ckpt, options, store, args):
     t0 = time.time()
     base = [sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", ckpt, "--split", args.split, "--out", out, "--device", args.device]
     base += options
-    base += ["--video_every", "10"] if seed == 0 else []
+    base += ["--alone", part] if part else ["--video_every", "10"] if seed == 0 else []
     n, k = args.episodes, args.eval_jobs
+    expected = len(known_starts(task, args)) if part else n
     cuts = [round(i * n / k) for i in range(k + 1)]
     env = {**os.environ, "PYTHONPATH": str(ROOT), "MUJOCO_GL": os.environ.get("MUJOCO_GL", "egl")}
     procs = []
@@ -300,9 +329,9 @@ def evaluate(task, name, seed, ckpt, options, store, args):
     from evaluate_task import read_rows
 
     rows = read_rows(out)
-    if any(codes) or len(rows) != n:
+    if any(codes) or len(rows) != expected:
         print("".join(open(out / "eval_0.log", errors="replace").readlines()[-30:]))
-        sys.exit(f"FAILED: evaluation of {name} seed {seed}: exit codes {codes}, {len(rows)}/{n} episodes")
+        sys.exit(f"FAILED: evaluation of {name} seed {seed}: exit codes {codes}, {len(rows)}/{expected} episodes")
     (out / "summary.json").write_text(json.dumps(summarize(rows), indent=2))
     subprocess.run(["tar", "cf", out / "episodes.tar", "-C", out, "episodes"], check=True)
     for v in sorted((out / "videos").glob("*.mp4")):  # every tenth episode of seed 0, the name says how it ended
@@ -310,26 +339,30 @@ def evaluate(task, name, seed, ckpt, options, store, args):
         store_copy(v, store / rel / "videos" / f"{v.stem}_{'success' if row['success_release_aware'] else row['failure']}.mp4")
     for f in ("episodes.tar", "episodes.jsonl", "config.json", "summary.json"):  # summary last: it marks the run as finished
         store_copy(out / f, store / rel / f)
-    print(f"== {args.data} {name} seed {seed}: success {json.loads((out / 'summary.json').read_text())['success_release_aware']:.2f} ({(time.time() - t0) / 60:.0f} min)", flush=True)
+    print(f"== {args.data} {name} seed {seed}{f', {part} alone' if part else ''}: success {json.loads((out / 'summary.json').read_text())['success_release_aware']:.2f} ({(time.time() - t0) / 60:.0f} min)", flush=True)
 
 
 def table(store, data, split):
     import numpy as np
 
-    print(f"\n{data}, {split} states: success rate per seed")
+    rows = []
     for d in sorted((store / "eval" / data).glob("*")):
         v = {int(p.parts[-3].removeprefix("seed")): json.loads(p.read_text())["success_release_aware"] for p in d.glob(f"seed*/{split}/summary.json")}
         if v:
             x = [v[k] for k in sorted(v)]
-            print(f"  {d.name:24s} mean {np.mean(x):.3f}  std {np.std(x, ddof=1) if len(x) > 1 else 0:.3f}  " + "  ".join(f"s{k} {v[k]:.2f}" for k in sorted(v)))
+            rows.append(f"  {d.name:24s} mean {np.mean(x):.3f}  std {np.std(x, ddof=1) if len(x) > 1 else 0:.3f}  " + "  ".join(f"s{k} {v[k]:.2f}" for k in sorted(v)))
+    if rows:
+        states, _, part = split.partition("_")
+        print("\n".join([f"\n{data}, {states} states: success rate per seed{f', {part} alone' if part else ''}", *rows]), flush=True)
 
 
 def runs(args) -> list[argparse.Namespace]:
     """The parts of a plan, or the one run that the options describe."""
     parts = PLANS[args.plan] if args.plan else [{}]
-    out = [argparse.Namespace(**{**vars(args), **part}) for part in parts]
+    out = [argparse.Namespace(**{**vars(args), "tag": None, **part}) for part in parts]
     for a in out:
-        a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
+        a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "") + (f"_{a.tag}" if a.tag else "")
+        a.methods, a.seeds = ([x for x in asked if x in planned] for asked, planned in ((args.methods, a.methods), (args.seeds, a.seeds)))
     return out
 
 
@@ -353,6 +386,7 @@ def main():
     ap.add_argument("--train_config", default="default_train", help="laptop_6gb on GPUs with less than 14 GB")
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--override", action="append", default=[], help="extra hydra override for training")
+    ap.add_argument("--alone", action="store_true", help="also try the hand and the arm of the policies by themselves (hand_or_arm.py)")
     ap.add_argument("--preflight", action="store_true", help="only collect the data, test every step briefly and estimate the time")
     args = ap.parse_args()
     args.micro = 4 if args.train_config == "laptop_6gb" else 1  # micro-batches per optimizer step
@@ -371,11 +405,18 @@ def main():
         return
     for seed in args.seeds:  # seeds outside, so that an unfinished plan still has every method on equal terms
         for a, zarr in zip(parts, zarrs):
+            if seed not in a.seeds:
+                continue
             for method in a.methods:
                 ckpt = train(a.task, method, seed, zarr, a.store, a)
-                for suffix, options in EVALUATIONS.get(method, [("", [])]):
+                policies = EVALUATIONS.get(method, [("", [])])
+                for suffix, options in policies:
                     evaluate(a.task, method + suffix, seed, ckpt, options, a.store, a)
-            table(a.store, a.data, a.split)
+                for suffix, options in policies if args.alone else []:
+                    for part in alone(a.task, suffix):
+                        evaluate(a.task, method + suffix, seed, ckpt, options, a.store, a, part)
+            for split in (a.split, f"{a.split}_hand", f"{a.split}_arm"):
+                table(a.store, a.data, split)
     print("\nALL DONE")
 
 
