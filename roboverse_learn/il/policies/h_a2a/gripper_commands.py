@@ -77,9 +77,12 @@ def recover_commands(fingers: np.ndarray, mode: str, delta: float = DELTA, settl
 
 def episode_commands(fingers: np.ndarray, ends: np.ndarray, settle: int = SETTLE) -> np.ndarray:
     """
-    Open / closed at every step of a data set, by the motion rule: (N, 2) finger targets of all episodes, which stop at `ends` -> (N,)
-    int64. The targets may be commands (the rule returns them) or finger positions as in the LIBERO files, on objects of any width.
+    Open / closed at every step of a data set: (N, 2) finger targets of all episodes, which stop at `ends` -> (N,) int64. Targets that are
+    commands already are returned as they are. Finger positions as in the LIBERO files are read by the motion rule, on objects of any width.
     """
+    f = np.abs(np.asarray(fingers, dtype=np.float64))
+    if (np.isclose(f, CLOSED_VALUE, atol=1e-6) | np.isclose(f, OPEN_VALUE, atol=1e-6)).all():
+        return (f[:, 0] < THRESHOLD).astype(np.int64)  # the motion rule would miss a release within `settle` steps of a close
     starts = np.r_[0, np.asarray(ends)[:-1]]
     return np.concatenate([recover_commands(fingers[s:e], "motion", settle=settle) for s, e in zip(starts, ends)])
 

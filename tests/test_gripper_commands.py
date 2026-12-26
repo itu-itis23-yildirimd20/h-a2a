@@ -64,3 +64,12 @@ def test_episodes_are_read_one_by_one():
     b = episode_commands(f, np.array([40, 40 + len(normal)]))
     np.testing.assert_array_equal(b, np.r_[commands_from_motion(closed_end, settle=6), commands_from_motion(normal, settle=6)])
     assert b[39] == 1 and b[40] == 0 and b[40:].max() == 1
+
+
+def test_stored_commands_are_the_labels_even_if_a_close_is_very_short():
+    """A grasp that is given up after 5 steps, in one of the 42 Stove + Pan demonstrations: the motion rule still waits for it to settle."""
+    b = np.r_[np.zeros(20), np.ones(5), np.zeros(30), np.ones(40), np.zeros(10)].astype(int)
+    f = np.repeat(np.where(b == 1, 0.0, 0.04)[:, None], 2, axis=1).astype(np.float32)
+    ends = np.array([len(b), 2 * len(b)])
+    np.testing.assert_array_equal(episode_commands(np.r_[f, f], ends), np.r_[b, b])
+    assert (recover_commands(f, "motion", settle=6) != b).sum() == 30
