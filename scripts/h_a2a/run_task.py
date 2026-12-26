@@ -29,6 +29,9 @@ executes these positions, and "bowl_recorded_common" / "bowl_motion_common" with
 that reach the goal either way. "stove_pan_firm_moved4" adds 4 episodes per demonstration with new object positions (demo_augment.py). Runs
 with another training length get a suffix, e.g. "stack_cube_300_90ep". A plan can add its own suffix: "bowl_recorded_common_motionlabels"
 keeps these trainings apart from earlier ones, in which H-A2A v5 learned its commands from the 0.02 m rule.
+
+With --overlap the rollouts of a training run while the next training is on the GPU, and the data of the later parts of a plan are
+collected during the first training. That needs a GPU with room for both (A100).
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ import shutil
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -57,11 +60,18 @@ POLL = 20  # seconds between two looks at a running training
 # as the threshold of A2A-Th. Stove + Pan has fingers that do not let the pan turn (task_sim.py); Stack Cube has six times the data and
 # trains longer, see README. A2A itself is not in the list because every v5 checkpoint contains it.
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
+CHECK = {"methods": ["h_a2a_v5"], "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
 PLANS = {
     "bowl": [{"task": "bowl", "common": "recorded"}, {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels"}],
     "stove_pan": [{"task": "stove_pan_firm"}],
     "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
     "stack_cube_lost": [{"task": "stack_cube_300", "epochs": 90, "lost": True, "methods": ["h_a2a_v5"], "seeds": [0, 1, 2]}],
+    # not for the report: one training per task without gripper commands, to see whether the hand of H-A2A is ahead with cameras too
+    "hand_check": [
+        {"task": "bowl", "gripper": "recorded", "common": "motion", "tag": "motionlabels", **CHECK},
+        {"task": "stove_pan_firm", "lost": True, **CHECK},
+        {"task": "stack_cube_300", "lost": True, **CHECK},
+    ],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
 A2A_EVALUATIONS = [("", []), ("_th", ["--gripper_threshold"]), ("_motion", ["--gripper_motion"])]
@@ -69,12 +79,13 @@ V5_EVALUATIONS = [(f"_{x}", ["--gripper_output", x]) for x in ("full", "scene", 
 EVALUATIONS = {"a2a": A2A_EVALUATIONS, "a2a_os": A2A_EVALUATIONS, "a2a_noise": A2A_EVALUATIONS, "h_a2a_v5": V5_EVALUATIONS}
 
 
-def alone(task, suffix) -> list[str]:
-    """The parts of a policy that --alone tries by themselves (hand_or_arm.py)."""
-    parts = [] if suffix in ("_scene", "_path") else ["hand"]  # not for the ablations
-    if suffix == "_flow" and not SPECS[task].pick_event:  # one arm test per v5 checkpoint, all its policies have the same arm
-        parts.append("arm")
-    return parts
+def rollouts(method, args) -> list[tuple[str, list[str], str | None]]:
+    """(suffix, options, part) of everything to try with one training. part: see evaluate(); the parts of --alone come first."""
+    policies = [(s, o) for s, o in EVALUATIONS.get(method, [("", [])]) if not args.policies or s in args.policies]
+    alone = [(s, o, "hand") for s, o in policies if s not in ("_scene", "_path")]  # not for the ablations
+    if not SPECS[args.task].pick_event:
+        alone += [(s, o, "arm") for s, o in policies if s == "_flow"]  # one arm test per v5 checkpoint, all its policies have the same arm
+    return [x for x in alone if x[2] in args.alone] + [(s, o, None) for s, o in policies]
 
 
 def sh(cmd, log=None, env=None, watch=None):
@@ -276,11 +287,10 @@ def preflight(task, methods, zarr, args):
         per_step = seconds_per_step(log) * args.micro
         hours = per_step * 250 * args.epochs / 3600
         print(f"== preflight {method}: {per_step:.2f} s per step, about {hours:.1f} h per training, {hours * len(args.seeds):.1f} h for {len(args.seeds)} seeds", flush=True)
-    policies = [(method, suffix, options, None) for method in methods for suffix, options in EVALUATIONS.get(method, [("", [])])]
+    policies = [(method, *x) for method in methods for x in rollouts(method, args)]
     if args.alone:
         starts = known_starts(task, args)
         print(f"== preflight: a known path of the arm for {len(starts)} of {args.episodes} {args.split} states", flush=True)
-        policies += [(method, suffix, options, part) for method, suffix, options, _ in policies for part in alone(task, suffix)]
 
     def rollout(policy):
         method, suffix, options, part = policy
@@ -363,7 +373,30 @@ def runs(args) -> list[argparse.Namespace]:
     for a in out:
         a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "") + (f"_{a.tag}" if a.tag else "")
         a.methods, a.seeds = ([x for x in asked if x in planned] for asked, planned in ((args.methods, a.methods), (args.seeds, a.seeds)))
+        a.policies = getattr(a, "policies", None)  # None: all that the training holds
     return out
+
+
+def training_data(args) -> pathlib.Path:
+    zarr = get_data(args.task, args.gripper, args.store, args.jobs, args.moved, args.lost)
+    if args.common:
+        zarr = common_subset(zarr, get_data(args.task, args.common, args.store, args.jobs), zarr.with_name(f"h_a2a_{args.data}_{args.common}.zarr"))
+    return zarr
+
+
+def try_out(method, seed, ckpt, args):
+    """All rollouts of one training and the table so far."""
+    for suffix, options, part in rollouts(method, args):
+        evaluate(args.task, method + suffix, seed, ckpt, options, args.store, args, part)
+    for split in (*(f"{args.split}_{part}" for part in args.alone), args.split):
+        table(args.store, args.data, split)
+
+
+def at_once(work, *args) -> Future:
+    """Stands in for ThreadPoolExecutor.submit when nothing may run next to a training."""
+    done = Future()
+    done.set_result(work(*args))
+    return done
 
 
 def main():
@@ -386,37 +419,31 @@ def main():
     ap.add_argument("--train_config", default="default_train", help="laptop_6gb on GPUs with less than 14 GB")
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--override", action="append", default=[], help="extra hydra override for training")
-    ap.add_argument("--alone", action="store_true", help="also try the hand and the arm of the policies by themselves (hand_or_arm.py)")
+    ap.add_argument("--alone", nargs="+", choices=["hand", "arm"], default=[], help="also try these parts of the policies by themselves (hand_or_arm.py)")
+    ap.add_argument("--overlap", action="store_true", help="roll a training out while the next one runs, for GPUs with room for both; --preflight then looks at the first part only")
     ap.add_argument("--preflight", action="store_true", help="only collect the data, test every step briefly and estimate the time")
     args = ap.parse_args()
     args.micro = 4 if args.train_config == "laptop_6gb" else 1  # micro-batches per optimizer step
     args.eval_jobs = args.eval_jobs or args.jobs
     parts = runs(args)
-    zarrs = []
     for a in parts:
         assert not (a.moved and a.common), "new object positions and shared demonstrations cannot be combined"
-        zarr = get_data(a.task, a.gripper, a.store, a.jobs, a.moved, a.lost)
-        if a.common:
-            zarr = common_subset(zarr, get_data(a.task, a.common, a.store, a.jobs), zarr.with_name(f"h_a2a_{a.data}_{a.common}.zarr"))
-        zarrs.append(zarr)
     if args.preflight:
-        for a, zarr in zip(parts, zarrs):
-            preflight(a.task, a.methods, zarr, a)
+        for a in parts[:1] if args.overlap else parts:
+            preflight(a.task, a.methods, training_data(a), a)
         return
-    for seed in args.seeds:  # seeds outside, so that an unfinished plan still has every method on equal terms
-        for a, zarr in zip(parts, zarrs):
-            if seed not in a.seeds:
-                continue
-            for method in a.methods:
-                ckpt = train(a.task, method, seed, zarr, a.store, a)
-                policies = EVALUATIONS.get(method, [("", [])])
-                for suffix, options in policies:
-                    evaluate(a.task, method + suffix, seed, ckpt, options, a.store, a)
-                for suffix, options in policies if args.alone else []:
-                    for part in alone(a.task, suffix):
-                        evaluate(a.task, method + suffix, seed, ckpt, options, a.store, a, part)
-            for split in (a.split, f"{a.split}_hand", f"{a.split}_arm"):
-                table(a.store, a.data, split)
+    with ThreadPoolExecutor(1) as side:
+        start = side.submit if args.overlap else at_once
+        zarrs, tried = [start(training_data, a) for a in parts], []
+        for seed in args.seeds:  # seeds outside, so that an unfinished plan still has every method on equal terms
+            for a, zarr in zip(parts, zarrs):
+                for method in a.methods if seed in a.seeds else []:
+                    for x in filter(Future.done, tried):
+                        x.result()  # an error in the rollouts stops the run here, not after the last training
+                    ckpt = train(a.task, method, seed, zarr.result(), a.store, a)
+                    tried.append(start(try_out, method, seed, ckpt, a))
+        for x in tried:
+            x.result()
     print("\nALL DONE")
 
 

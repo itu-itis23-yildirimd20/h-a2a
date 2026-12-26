@@ -8,6 +8,12 @@ and policy time, then the success of the hand and of the arm by themselves (hand
 per-seed success rates, an exact permutation test for separate trainings and an exact sign-flip test for policies that come from the
 same checkpoints. With five seeds the smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
 
+With one training per method (run_task.py --plan hand_check) there are no seeds to compare. --by_start then compares H-A2A with the other
+policies of the same checkpoint start by start, with an exact McNemar test. That says how sure the difference is for these trainings, not
+for new ones.
+
+    python scripts/h_a2a/analyze_tasks.py --store <folder> --split dev --by_start
+
 The intervals are bootstraps over seeds and over start states. Every run starts from the same states, so one draw of states is used
 for all seeds and both methods of a comparison; policies from the same checkpoints also share the draw of seeds.
 """
@@ -17,6 +23,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import pathlib
 import re
 import sys
@@ -86,6 +93,34 @@ def compare(runs, ref, method):
     return diff, interval(runs[method], runs[ref], same), p, "sign flip" if same else "permutation"
 
 
+def mcnemar(ours, theirs):
+    """Starts that only ours solves, that only theirs solves, and the exact two-sided p."""
+    won, lost = (sum(a > b for a, b in zip(*pair)) for pair in ((ours, theirs), (theirs, ours)))
+    n = won + lost
+    return won, lost, min(1.0, 2 * sum(math.comb(n, k) for k in range(min(won, lost) + 1)) / 2**n)
+
+
+def by_start(data, hand) -> str:
+    """The policies of every v5 training next to each other: the hand alone, then the whole policy."""
+    names = {"_flow": "A2A", "_flow_th": "A2A-Th", "_flow_motion": "A2A-M", "_full": "H-A2A"}
+    out = []
+    for title, results in (("The hand alone (the arm follows a path that is known to work)", hand), ("The whole task", data)):
+        out += [title, f"  {'':40s}" + "".join(f"{n:>9s}" for n in names.values()) + f"{'H-A2A against A2A':>24s}{'against A2A-Th':>24s}"]
+        for task, runs in results.items():
+            if task not in hand:  # an experiment without this comparison
+                continue
+            solved = {s: {(seed, r["episode"]): bool(r[KEY]) for seed, rows in runs.get(f"h_a2a_v5{s}", {}).items() for r in rows} for s in names}
+            line = f"  {task:40s}" + "".join(f"{np.mean(list(x.values())):9.2f}" if x else f"{'':9s}" for x in solved.values())
+            for rival in ("_flow", "_flow_th"):
+                same = sorted(solved["_full"].keys() & solved[rival].keys())
+                if same:
+                    won, lost, p = mcnemar(*([x[k] for k in same] for x in (solved["_full"], solved[rival])))
+                    line += f"{f'+{won} -{lost}, p ' + ('< 0.001' if p < 0.001 else f'= {p:.3f}'):>24s}"
+            out.append(line)
+        out.append("")
+    return "\n".join([*out, "+a -b: starts that only H-A2A solves, and that only the other one solves. p: exact McNemar test."])
+
+
 def references(runs):
     """A2A, A2A-Th and A2A-M, from their own training or from a v5 checkpoint."""
     return [m for m in runs if m in ("a2a", "a2a_th", "a2a_motion") or m.endswith(("_flow", "_flow_th", "_flow_motion"))]
@@ -148,8 +183,12 @@ def main():
     ap.add_argument("--store", nargs="+", required=True)
     ap.add_argument("--split", choices=["test", "dev"], default="test")
     ap.add_argument("--out", type=pathlib.Path, help="folder for results.md")
+    ap.add_argument("--by_start", action="store_true", help="compare the policies of each checkpoint start by start, for one training per method")
     args = ap.parse_args()
     data, hand, arm = (load(args.store, args.split + part) for part in ("", "_hand", "_arm"))
+    if args.by_start:
+        print(by_start(data, hand))
+        return
     text = report(data)
     if hand or arm:
         text += "\n" + parts(data, hand, arm) + "\n# The hand alone\n\n" + report(hand)
