@@ -54,18 +54,19 @@ def rollout(env, spec, init_state, act, max_step):
 # ---------------------------------------------------------------------------------------- data
 
 
-def data_path(task, gripper):
-    return OUT / "data" / f"{task}_{gripper}.npz"
+def data_path(task, gripper, demos=None):
+    """demos: index range other than the task's training demonstrations."""
+    return OUT / "data" / f"{task}_{gripper}{'_%d_%d' % tuple(demos) if demos else ''}.npz"
 
 
-def collect(task, gripper):
+def collect(task, gripper, demos=None):
     from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets
 
     spec = SPECS[task]
     env = make_env(spec, camera=False)
     init, actions = load_traj(env, spec.traj)
     keep, info = [], []
-    for i in range(*spec.demos):
+    for i in range(*(demos or spec.demos)):
         A = action_matrix(actions[i])
         A[:, :2] = command_targets(A[:, :2], gripper)
         A = trim_still_tail(A)
@@ -79,7 +80,7 @@ def collect(task, gripper):
         info.append({"demo": i, "steps": len(A), "success_any": bool(log["chk"].any()), "kept": ok})
         if ok:
             keep.append(log)
-    path = data_path(task, gripper)
+    path = data_path(task, gripper, demos)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         path,
@@ -240,12 +241,12 @@ def run(a):
     import torch
 
     torch.set_num_threads(a.threads)
-    tag = a.tag or a.policy
+    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "")
     out = OUT / a.split / a.task / f"{tag}__{a.gripper}__seed{a.seed}.json"
     if out.exists() and not a.overwrite:
         print("skip", out)
         return
-    data = dict(np.load(data_path(a.task, a.gripper)))
+    data = dict(np.load(data_path(a.task, a.gripper, a.demos)))
     if a.max_demos:
         data["ends"] = data["ends"][: a.max_demos]
     n = int(data["ends"][-1])
@@ -277,12 +278,13 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--task", choices=list(SPECS), required=True)
         p.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
+        p.add_argument("--demos", type=int, nargs=2, help="index range (default: the task's training demonstrations)")
         if name == "run":
             p.add_argument("--policy", required=True, help="a policy_config name, e.g. a2a, h_a2a, h_a2a_v2b")
             p.add_argument("--tag", help="name of the variant in the output file (default: the policy)")
             p.add_argument("--override", action="append", help="hydra override, e.g. policy_config.prev_flip_prob=0.3")
             p.add_argument("--seed", type=int, default=0)
-            p.add_argument("--split", choices=["dev", "test"], default="dev")
+            p.add_argument("--split", choices=["dev", "test", "demos"], default="dev", help="demos: the initial states seen in training")
             p.add_argument("--steps", type=int, default=7500, help="optimizer steps (30 epochs x 250)")
             p.add_argument("--width", type=int, default=128, help="latent and hidden size of the arm networks")
             p.add_argument("--lr", type=float, default=1e-3, help="the image runs use 1e-4 for networks four times as wide")
@@ -292,7 +294,7 @@ def main():
             p.add_argument("--overwrite", action="store_true")
     a = ap.parse_args()
     os.chdir(ROOT)
-    collect(a.task, a.gripper) if a.cmd == "collect" else run(a)
+    collect(a.task, a.gripper, a.demos) if a.cmd == "collect" else run(a)
     sys.stdout.flush()
     os._exit(0)  # metasim handlers can hang on close
 
