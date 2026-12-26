@@ -9,7 +9,8 @@ the 100 test states. A2A checkpoints are evaluated twice: as they are, and with 
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
     <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only) and training log
-    <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs)
+    <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs),
+                                                  videos/ (every tenth episode of seed 0)
 
 <data> is the task's name for the normal data (gripper commands recovered from the finger motion). Other versions get their own name:
 "bowl_recorded" for --gripper recorded, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train
@@ -188,6 +189,7 @@ def evaluate(task, method, seed, ckpt, threshold, store, args):
     t0 = time.time()
     base = [sys.executable, HERE / "evaluate_task.py", "--task", task, "--ckpt", ckpt, "--split", args.split, "--out", out, "--device", args.device]
     base += ["--gripper_threshold"] if threshold else []
+    base += ["--video_every", "10"] if seed == 0 else []
     n, k = args.episodes, args.eval_jobs
     cuts = [round(i * n / k) for i in range(k + 1)]
     env = {**os.environ, "PYTHONPATH": str(ROOT), "MUJOCO_GL": os.environ.get("MUJOCO_GL", "egl")}
@@ -205,6 +207,9 @@ def evaluate(task, method, seed, ckpt, threshold, store, args):
         sys.exit(f"FAILED: evaluation of {name} seed {seed}: exit codes {codes}, {len(rows)}/{n} episodes")
     (out / "summary.json").write_text(json.dumps(summarize(rows), indent=2))
     subprocess.run(["tar", "cf", out / "episodes.tar", "-C", out, "episodes"], check=True)
+    for v in sorted((out / "videos").glob("*.mp4")):  # every tenth episode of seed 0, the name says how it ended
+        row = next(r for r in rows if r["episode"] == int(v.stem))
+        store_copy(v, store / rel / "videos" / f"{v.stem}_{'success' if row['success_release_aware'] else row['failure']}.mp4")
     for f in ("episodes.tar", "episodes.jsonl", "config.json", "summary.json"):  # summary last: it marks the run as finished
         store_copy(out / f, store / rel / f)
     print(f"== {args.data} {name} seed {seed}: success {json.loads((out / 'summary.json').read_text())['success_release_aware']:.2f} ({(time.time() - t0) / 60:.0f} min)", flush=True)
