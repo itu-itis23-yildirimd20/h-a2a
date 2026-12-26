@@ -95,8 +95,9 @@ results folder, e.g. `bowl_recorded_common` and `bowl_motion_common`.
 
 The plans (`PLANS` in `run_task.py`) train H-A2A v5 (below) and v2b on five seeds; A2A and A2A-Th are evaluated from the v5
 checkpoints, which contain them. Bowl runs both versions of the commands on the same demonstrations. Stove + Pan also trains on
-additional episodes with new object positions (`--moved 4`, `demo_augment.py`). Stack Cube uses 300 demonstrations and 90 epochs,
-because its cubes start in a 35 x 50 cm area. State-based study, A2A, success on new starts, one seed each:
+additional episodes with new object positions (`--moved 4`, `demo_augment.py`), drawn from the same area as the evaluation starts. No
+evaluation start is among them: the nearest training start is at least 0.26 cm away (pan and moka pot together), 0.8 cm in the median and
+1.3 cm without the new positions. Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study, A2A, success on new starts, one seed each:
 
 | Stack Cube | 7,500 steps (30 epochs) | 22,500 steps (90 epochs) |
 | --- | --- | --- |
