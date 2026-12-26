@@ -35,8 +35,10 @@ The operator's open / close command is lost. Executing or imitating these target
 
 All Bowl results below were trained on the recorded targets. 132 of A2A's 136 failures there are `grasp_miss` or `transport`;
 for A2A-Th, which always executes a full close, it is 9 of 12. So part of what we read as a weakness of A2A's continuity
-prior may be a property of the data. **Whether A2A still fails on Bowl with recovered commands is the next experiment;
-until it is done, do not describe the Bowl gap as a property of the method.**
+prior may be a property of the data. **A first image-based A2A trained on recovered commands (47 demonstrations,
+one seed, 100 dev states) reaches 100/100**, against 0.728 below (34 demonstrations, five seeds, other states). The comparison that
+isolates the commands (`--common`, same 36 demonstrations, five seeds, test states) is still to be run; until then, do not describe
+the Bowl gap as a property of the method.
 
 - `roboverse_learn/il/policies/h_a2a/gripper_commands.py` recovers the commands (`--gripper motion`, the default of the new scripts).
 - `python scripts/h_a2a/replay_gripper.py --task bowl` reproduces the table row by row.
