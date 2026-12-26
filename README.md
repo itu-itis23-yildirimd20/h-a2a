@@ -53,18 +53,20 @@ Everything runs from one Colab notebook, `notebooks/h_a2a_colab.ipynb`, or direc
 
 ```bash
 uv pip install -r requirements-colab.txt     # after torch 2.7.1 / torchvision 0.22.1
-python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_v2b --seeds 0 1 2 3 4 --store <folder> --preflight
-python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 h_a2a_v2b --seeds 0 1 2 3 4 --store <folder>
+python scripts/h_a2a/run_task.py --plan stove_pan --store <folder> --preflight     # data, short test, time estimate
+python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>                 # also: bowl, stack_cube
 ```
 
 `--gripper recorded` trains on the commands as they are in the files, and `--common <other version>` keeps only the demonstrations that
 both versions replay successfully (36 of 50 on Bowl), so that two versions differ in the commands alone. Every version has its own
 results folder, e.g. `bowl_recorded_common` and `bowl_motion_common`.
 
-`--task stack_cube_300` trains Stack Cube on 300 demonstrations instead of 100: the cubes start in a large area, and in the state-based
-study success on new starts rises from 0.17 to 0.40 (one seed each).
+The plans (`PLANS` in `run_task.py`) train A2A and H-A2A v2b on five seeds. Bowl runs both versions of the commands on the same
+demonstrations. Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study,
+A2A, success on new starts, one seed each: 99 demonstrations 0.17, 300 demonstrations 0.40, 300 demonstrations with three times
+the steps 0.87. The released setting (30 epochs of at most 250 steps) is too short for this task.
 
-It collects the data, trains (30 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
+A run collects the data, trains (30 or 90 epochs × 250 steps of batch 32), evaluates each checkpoint once on 100 test states and copies
 every finished piece to `<folder>`; running it again continues. A2A checkpoints are also evaluated with thresholded fingers (A2A-Th).
 The motionless end of a demonstration is cut before training: every Stack Cube file is padded to 248 steps, a median of 117 of
 them after the cube is in place, so almost half of the untrimmed windows show a robot that stands still.

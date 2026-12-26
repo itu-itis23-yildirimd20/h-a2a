@@ -5,6 +5,7 @@ import pathlib
 import sys
 
 import numpy as np
+import pytest
 import zarr
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts/h_a2a"))
@@ -36,17 +37,17 @@ def test_common_subset_keeps_the_demonstrations_of_both_versions(tmp_path):
     assert info["kept"] == 2 and [r["demo"] for r in info["demos"] if r["kept"]] == [0, 3]
 
 
-def test_every_data_version_trains_its_own_checkpoint(tmp_path, monkeypatch):
-    """One session runs several versions in a row; none may pick up the checkpoint or the episodes of another."""
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    """run_task.main with training and evaluation replaced by notes of what was asked for."""
     trained, evaluated = [], []
 
     def fake_sh(cmd, log=None, env=None):
         out = pathlib.Path(next(x for x in cmd if str(x).startswith("hydra.run.dir=")).split("=", 1)[1])
-        trained.append(next(str(x) for x in cmd if "zarr_path=" in str(x)))
+        option = {k: next(x for x in cmd if f"{k}=" in str(x)).split("=")[1] for k in ("zarr_path", "num_epochs", "seed")}
+        trained.append((pathlib.Path(option["zarr_path"]).stem, option["num_epochs"], env["policy_name"], option["seed"]))
         (out / "checkpoints").mkdir(parents=True)
-        epochs = next(x for x in cmd if "num_epochs=" in str(x)).split("=")[1]
-        trained[-1] += f" {epochs} epochs"
-        (out / "checkpoints" / f"{epochs}.ckpt").write_text(trained[-1])
+        (out / "checkpoints" / f"{option['num_epochs']}.ckpt").write_text(str(trained[-1]))
         log.write_text("log")
 
     monkeypatch.setattr(run_task, "ROOT", tmp_path / "repo")
@@ -55,11 +56,32 @@ def test_every_data_version_trains_its_own_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(run_task, "get_data", lambda task, gripper, store, jobs: tmp_path / f"{task}_{gripper}.zarr")
     monkeypatch.setattr(run_task, "common_subset", lambda src, other, dst: dst)
     monkeypatch.setattr(run_task, "evaluate", lambda task, method, seed, ckpt, th, store, args: evaluated.append((args.data, th, ckpt.read_text())))
+
+    def go(*argv):
+        monkeypatch.setattr(sys, "argv", ["run_task.py", "--store", str(tmp_path / "store"), *argv])
+        run_task.main()
+
+    return go, trained, evaluated, tmp_path / "store"
+
+
+def test_every_data_version_trains_its_own_checkpoint(queue):
+    """One session runs several versions in a row; none may pick up the checkpoint or the episodes of another."""
+    go, trained, evaluated, store = queue
     versions = [["motion"], ["recorded"], ["motion", "--common", "recorded"], ["recorded", "--common", "motion"], ["motion", "--epochs", "90"]]
     for v in versions * 2:  # the second round finds everything finished
-        monkeypatch.setattr(sys, "argv", ["run_task.py", "--task", "bowl", "--methods", "a2a", "--seeds", "0", "--store", str(tmp_path / "store"), "--gripper", *v])
-        run_task.main()
+        go("--task", "bowl", "--methods", "a2a", "--seeds", "0", "--gripper", *v)
     assert len(trained) == len(set(trained)) == 5
     assert len({name for name, _, _ in evaluated}) == 5
     assert len({(name, ckpt) for name, _, ckpt in evaluated}) == 5  # each version always sees its own checkpoint
-    assert {p.name for p in (tmp_path / "store" / "runs").iterdir()} == {"bowl", "bowl_recorded", "bowl_motion_common", "bowl_recorded_common", "bowl_90ep"}
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl", "bowl_recorded", "bowl_motion_common", "bowl_recorded_common", "bowl_90ep"}
+
+
+def test_plans_run_every_part_seed_by_seed(queue):
+    go, trained, evaluated, store = queue
+    go("--plan", "bowl", "--seeds", "0", "1")
+    assert [(m, s) for _, _, m, s in trained] == [(m, s) for s in "01" for _ in range(2) for m in ("a2a", "h_a2a_v2b")]
+    assert [d for d, _, _, _ in trained[:4]] == ["h_a2a_bowl_recorded_common_motion"] * 2 + ["h_a2a_bowl_motion_common_recorded"] * 2
+    assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 3
+    go("--plan", "stove_pan", "--seeds", "0")
+    assert trained[8:] == [("stove_pan_motion", "90", "a2a", "0"), ("stove_pan_motion", "90", "h_a2a_v2b", "0")]
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_recorded_common", "bowl_motion_common", "stove_pan_90ep"}

@@ -2,9 +2,12 @@
 Train and evaluate a list of methods and seeds on one task, resumable. Made for Colab: every finished piece is copied to a
 results folder (Google Drive), and a restarted session continues where the last one stopped.
 
-    python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 --seeds 0 1 2 3 4 --store /content/drive/MyDrive/h-a2a
+    python scripts/h_a2a/run_task.py --plan stove_pan --store /content/drive/MyDrive/h-a2a
+    python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 --seeds 0 --split dev --store /content/drive/MyDrive/h-a2a
 
-Per run: 30 epochs x 250 optimizer steps of batch 32 (the proposal's protocol, final epoch, no checkpoint selection), then
+The first form runs the report's experiments on one task (PLANS below), the second any other combination.
+
+Per run: 30 epochs (90 where the plan says so) x 250 optimizer steps of batch 32, final epoch, no checkpoint selection, then
 the 100 test states. A2A checkpoints are evaluated twice: as they are, and with thresholded fingers ("<method>_th").
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
@@ -35,6 +38,15 @@ from task_sim import ROOT, SPECS
 
 HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
+
+# The experiments of the report, one plan per team member. Bowl compares the two versions of the gripper commands on the same
+# demonstrations; the other two compare the methods on correct commands and train longer, see README.
+METHODS = ["a2a", "h_a2a_v2b"]
+PLANS = {
+    "bowl": [{"task": "bowl", "gripper": "recorded", "common": "motion"}, {"task": "bowl", "gripper": "motion", "common": "recorded"}],
+    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
+    "stove_pan": [{"task": "stove_pan", "epochs": 90}],
+}
 
 
 def sh(cmd, log=None, env=None):
@@ -227,10 +239,21 @@ def table(store, data, split):
             print(f"  {d.name:14s} mean {np.mean(x):.3f}  std {np.std(x, ddof=1) if len(x) > 1 else 0:.3f}  " + "  ".join(f"s{k} {v[k]:.2f}" for k in sorted(v)))
 
 
+def runs(args) -> list[argparse.Namespace]:
+    """The parts of a plan, or the one run that the options describe."""
+    parts = PLANS[args.plan] if args.plan else [{}]
+    out = [argparse.Namespace(**{**vars(args), **part}) for part in parts]
+    for a in out:
+        a.data = data_name(a.task, a.gripper, a.common) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--task", choices=list(SPECS), required=True)
-    ap.add_argument("--methods", nargs="+", default=["a2a", "h_a2a_v3"])
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument("--task", choices=list(SPECS))
+    what.add_argument("--plan", choices=list(PLANS), help="the experiments of the report on this task, instead of --task, --gripper, --common and --epochs")
+    ap.add_argument("--methods", nargs="+", default=METHODS)
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
     ap.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
@@ -247,19 +270,25 @@ def main():
     args = ap.parse_args()
     args.micro = 4 if args.train_config == "laptop_6gb" else 1  # micro-batches per optimizer step
     args.eval_jobs = args.eval_jobs or args.jobs
-    args.data = data_name(args.task, args.gripper, args.common) + (f"_{args.epochs}ep" if args.epochs != EPOCHS else "")
-    zarr = get_data(args.task, args.gripper, args.store, args.jobs)
-    if args.common:
-        zarr = common_subset(zarr, get_data(args.task, args.common, args.store, args.jobs), zarr.with_name(f"h_a2a_{args.data}_{args.common}.zarr"))
+    parts = runs(args)
+    zarrs = []
+    for a in parts:
+        zarr = get_data(a.task, a.gripper, a.store, a.jobs)
+        if a.common:
+            zarr = common_subset(zarr, get_data(a.task, a.common, a.store, a.jobs), zarr.with_name(f"h_a2a_{a.data}_{a.common}.zarr"))
+        zarrs.append(zarr)
     if args.preflight:
-        return preflight(args.task, args.methods, zarr, args)
-    for seed in args.seeds:
-        for method in args.methods:
-            ckpt = train(args.task, method, seed, zarr, args.store, args)
-            evaluate(args.task, method, seed, ckpt, False, args.store, args)
-            if method in ("a2a", "a2a_os"):
-                evaluate(args.task, method, seed, ckpt, True, args.store, args)
-        table(args.store, args.data, args.split)
+        for a, zarr in zip(parts, zarrs):
+            preflight(a.task, a.methods, zarr, a)
+        return
+    for seed in args.seeds:  # seeds outside, so that an unfinished plan still has every method on equal terms
+        for a, zarr in zip(parts, zarrs):
+            for method in a.methods:
+                ckpt = train(a.task, method, seed, zarr, a.store, a)
+                evaluate(a.task, method, seed, ckpt, False, a.store, a)
+                if method in ("a2a", "a2a_os"):
+                    evaluate(a.task, method, seed, ckpt, True, a.store, a)
+            table(a.store, a.data, a.split)
     print("\nALL DONE")
 
 
