@@ -44,7 +44,9 @@ def test_every_data_version_trains_its_own_checkpoint(tmp_path, monkeypatch):
         out = pathlib.Path(next(x for x in cmd if str(x).startswith("hydra.run.dir=")).split("=", 1)[1])
         trained.append(next(str(x) for x in cmd if "zarr_path=" in str(x)))
         (out / "checkpoints").mkdir(parents=True)
-        (out / "checkpoints" / "30.ckpt").write_text(trained[-1])
+        epochs = next(x for x in cmd if "num_epochs=" in str(x)).split("=")[1]
+        trained[-1] += f" {epochs} epochs"
+        (out / "checkpoints" / f"{epochs}.ckpt").write_text(trained[-1])
         log.write_text("log")
 
     monkeypatch.setattr(run_task, "ROOT", tmp_path / "repo")
@@ -53,11 +55,11 @@ def test_every_data_version_trains_its_own_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(run_task, "get_data", lambda task, gripper, store, jobs: tmp_path / f"{task}_{gripper}.zarr")
     monkeypatch.setattr(run_task, "common_subset", lambda src, other, dst: dst)
     monkeypatch.setattr(run_task, "evaluate", lambda task, method, seed, ckpt, th, store, args: evaluated.append((args.data, th, ckpt.read_text())))
-    versions = [["motion"], ["recorded"], ["motion", "--common", "recorded"], ["recorded", "--common", "motion"]]
+    versions = [["motion"], ["recorded"], ["motion", "--common", "recorded"], ["recorded", "--common", "motion"], ["motion", "--epochs", "90"]]
     for v in versions * 2:  # the second round finds everything finished
         monkeypatch.setattr(sys, "argv", ["run_task.py", "--task", "bowl", "--methods", "a2a", "--seeds", "0", "--store", str(tmp_path / "store"), "--gripper", *v])
         run_task.main()
-    assert len(trained) == len(set(trained)) == 4
-    assert len({name for name, _, _ in evaluated}) == 4
-    assert len({(name, ckpt) for name, _, ckpt in evaluated}) == 4  # each version always sees its own checkpoint
-    assert {p.name for p in (tmp_path / "store" / "runs").iterdir()} == {"bowl", "bowl_recorded", "bowl_motion_common", "bowl_recorded_common"}
+    assert len(trained) == len(set(trained)) == 5
+    assert len({name for name, _, _ in evaluated}) == 5
+    assert len({(name, ckpt) for name, _, ckpt in evaluated}) == 5  # each version always sees its own checkpoint
+    assert {p.name for p in (tmp_path / "store" / "runs").iterdir()} == {"bowl", "bowl_recorded", "bowl_motion_common", "bowl_recorded_common", "bowl_90ep"}

@@ -14,7 +14,8 @@ the 100 test states. A2A checkpoints are evaluated twice: as they are, and with 
 
 <data> is the task's name for the normal data (gripper commands recovered from the finger motion). Other versions get their own name:
 "bowl_recorded" for --gripper recorded, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train
-on the same demonstrations: those that reach the goal in simulation with either version of the commands.
+on the same demonstrations: those that reach the goal in simulation with either version of the commands. Runs with another
+training length get a suffix, e.g. "stack_cube_300_90ep".
 """
 
 from __future__ import annotations
@@ -234,7 +235,7 @@ def main():
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
     ap.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
     ap.add_argument("--store", type=pathlib.Path, required=True)
-    ap.add_argument("--split", choices=["test", "dev"], default="test")
+    ap.add_argument("--split", choices=["test", "dev", "demos"], default="test", help="demos: the initial states seen in training")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)), help="simulator processes for data and evaluation")
     ap.add_argument("--eval_jobs", type=int)
     ap.add_argument("--episodes", type=int, default=100)
@@ -246,7 +247,7 @@ def main():
     args = ap.parse_args()
     args.micro = 4 if args.train_config == "laptop_6gb" else 1  # micro-batches per optimizer step
     args.eval_jobs = args.eval_jobs or args.jobs
-    args.data = data_name(args.task, args.gripper, args.common)
+    args.data = data_name(args.task, args.gripper, args.common) + (f"_{args.epochs}ep" if args.epochs != EPOCHS else "")
     zarr = get_data(args.task, args.gripper, args.store, args.jobs)
     if args.common:
         zarr = common_subset(zarr, get_data(args.task, args.common, args.store, args.jobs), zarr.with_name(f"h_a2a_{args.data}_{args.common}.zarr"))
