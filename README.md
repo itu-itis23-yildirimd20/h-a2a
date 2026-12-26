@@ -118,6 +118,7 @@ Choices are made on the `dev` states only (`--split dev`), final numbers come fr
 | `scripts/h_a2a/task_sim.py` | the tasks: demonstrations, dev / test states, simulator, finger contacts |
 | `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
 | `scripts/h_a2a/analyze_tasks.py` | results tables, intervals and exact tests from one or several results folders |
+| `scripts/h_a2a/failure_modes.py` | what went wrong in the failed rollouts: object tipped before the grasp, not lifted, something else knocked over, not released, misplaced |
 | `scripts/h_a2a/demo_augment.py` | new training episodes from the demonstrations: new object positions, disturbed replays |
 | `scripts/h_a2a/state_study.py` | the same policies on object poses instead of images: minutes per run on a CPU, for choosing what to train |
 | `scripts/h_a2a/contact_study.py` | does the simulator hold an object as LIBERO recorded it? |
@@ -318,7 +319,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 141 passed
+python -m pytest tests -q                         # 152 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):
