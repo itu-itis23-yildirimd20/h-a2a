@@ -9,6 +9,9 @@ clearly: better gripper decisions, worse arm). v5 keeps what worked:
     gripper  a small recurrent network walks along the 8 predicted steps of A2A. At every step it sees the predicted joints, their
              motion and the scene, its memory starts from the measured fingers, and it answers: open or closed at this step? It is
              trained with binary cross-entropy on the path that A2A really predicts. No gradient flows back into A2A.
+    labels   the commands that the motion of the recorded fingers shows (gripper_commands.py). Where a file stores commands, these are
+             the labels. Where it stores finger positions, as RoboVerse's LIBERO files do, the labels are still commands, whatever the
+             width of the object. gripper_labels = "threshold" takes the 0.02 m rule of A2A-Th instead.
 
 One checkpoint therefore holds several policies with the same arm, and differences between them come from the gripper alone.
 gripper_output chooses one:
@@ -56,12 +59,14 @@ class GripperHead(nn.Module):
 
 
 class HA2AV5ImagePolicy(A2AImagePolicy):
-    def __init__(self, *args, finger_dims=(0, 1), history_noise_std: float = 0.0, head_hidden: int = 128, head_dropout: float = 0.1, **kwargs):
+    def __init__(self, *args, finger_dims=(0, 1), history_noise_std: float = 0.0, head_hidden: int = 128, head_dropout: float = 0.1, gripper_labels: str = "motion", **kwargs):
         super().__init__(*args, **kwargs)
         self.finger_dims = [int(i) for i in finger_dims]
         self.arm_dims = [i for i in range(self.action_dim) if i not in self.finger_dims]
         self.finger_idx, self.n_fingers = self.finger_dims[0], len(self.finger_dims)
         self.history_noise_std = float(history_noise_std)
+        assert gripper_labels in ("motion", "threshold"), gripper_labels
+        self.gripper_labels = gripper_labels
         # the predicted joints that each gripper network sees
         self.head_dims = {"full": list(range(self.action_dim)), "scene": self.arm_dims, "path": self.arm_dims}
         self.heads = nn.ModuleDict({
@@ -117,7 +122,10 @@ class HA2AV5ImagePolicy(A2AImagePolicy):
         m.update(consistency_loss=cons.item(), flow_action_recon_loss=rec.item(), enc_action_recon_loss=enc.item())
 
         # gripper
-        b = binarize(batch["action"][:, fs:fe, self.finger_idx])  # unnormalized: the 0.02 threshold is in joint units
+        if self.gripper_labels == "motion":
+            b = batch["gripper_closed"][:, fs:fe].long()
+        else:  # unnormalized: the threshold is in joint units
+            b = binarize(batch["action"][:, fs:fe, self.finger_idx])
         for name in self.heads:
             logits = self._gripper_logits(name, batch["obs"]["agent_pos"], nobs, path, cond)
             bce = F.binary_cross_entropy_with_logits(logits, b.float())

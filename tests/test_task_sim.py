@@ -11,7 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts" /
 
 from state_study import H, NOBS, T, window_rows  # noqa: E402
 from demo_augment import disturb, shift_profile, smooth_noise  # noqa: E402
-from task_sim import ARM, JOINTS, SPECS, action_dict, action_matrix, pose_features, sample_states, state_file, trim_still_tail  # noqa: E402
+from task_sim import ARM, JOINTS, ROBOT, SPECS, action_dict, action_matrix, pose_features, sample_states, state_file, trim_still_tail  # noqa: E402
 
 from roboverse_learn.il.policies.h_a2a.labels import window_positions  # noqa: E402
 
@@ -159,15 +159,34 @@ def test_shift_follows_the_grasped_object_and_then_the_target():
     np.testing.assert_allclose(y[118:], np.tile(plate, (len(y) - 118, 1)))
 
 
-def test_without_command_takes_the_next_finger_position_within_an_episode():
-    from state_study import without_command
+def test_finger_positions_are_those_of_the_next_step():
+    from demo_augment import finger_positions
 
-    q = np.zeros((7, 9), np.float32)
-    q[:, :2] = np.array([0.0, 0.03, 0.042, 0.02, 0.04, 0.01, 0.015])[:, None]
-    data = {"state": q, "action": np.full((7, 9), 0.5, np.float32), "ends": np.array([4, 7])}
-    out = without_command(data)
-    np.testing.assert_allclose(out["action"][:, 0], [0.03, 0.04, 0.02, 0.02, 0.01, 0.015, 0.015])  # 0.042 is out of range
-    assert (out["action"][:, 2:] == 0.5).all() and (data["action"] == 0.5).all()
+    q = np.zeros((4, 9), np.float32)
+    q[:, :2] = np.array([0.0, 0.03, 0.042, 0.02])[:, None]
+    np.testing.assert_allclose(finger_positions(q)[:, 0], [0.03, 0.04, 0.02, 0.02])  # 0.042 is out of range
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_lost_commands_change_the_finger_labels_only(lost):
+    """The robot executes the recovered commands either way; without them the labels are the finger positions of the file."""
+    from demo_augment import Augment, episodes
+
+    fingers = np.r_[np.full(10, 0.04), 0.03, np.full(20, 0.012), 0.03, np.full(8, 0.04)]
+    joints = np.linspace(0, 1, len(fingers))
+    demo = [{"dof_pos_target": {j: (f if "finger" in j else q) for j in JOINTS}} for f, q in zip(fingers, joints)]
+    init = [{"robots": {ROBOT: {"dof_pos": {j: 0.0 for j in ARM}}}}]
+    seen = []
+
+    def record(state, labels, executed):
+        seen.append((labels, executed))
+        return {}, True
+
+    rows = list(episodes(None, SPECS["bowl"], init, [demo], [0], "motion", Augment(), record, lost=lost))
+    (labels, executed), = seen
+    assert rows[0][0]["kept"] and set(np.unique(executed[:, :2])) == {0.0, 0.04}
+    np.testing.assert_allclose(labels[:, 2:], executed[:, 2:])
+    np.testing.assert_allclose(labels[:, 0], fingers[: len(labels)] if lost else executed[:, 0])
 
 
 def test_finger_contacts_resist_twisting_only_where_the_task_says_so():

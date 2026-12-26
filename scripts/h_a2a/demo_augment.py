@@ -172,20 +172,24 @@ def move_demo(ik: HandIK, spec: TaskSpec, init_state: dict, actions: np.ndarray,
 # ---------------------------------------------------------------------------------------- shared by collect_task.py and state_study.py
 
 
-def episodes(env, spec: TaskSpec, init: list, actions: list, numbers, gripper: str, augment: Augment, record, tries: int = 4):
+def episodes(env, spec: TaskSpec, init: list, actions: list, numbers, gripper: str, augment: Augment, record, tries: int = 4, lost: bool = False):
     """
     Replay the demonstrations `numbers` and, for each one that works, make augment.copies new episodes (up to `tries` attempts each).
     record(initial state, labels, executed) runs one replay and returns (log, success at the end).
     Yields (row, log); log is None when the replay failed.
+    lost: the robot executes the commands, but the labels are the finger positions that the file stores in their place. For a file that
+    stores commands, the caller has to put the positions of the replay there (finger_positions).
     """
     from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets
 
     starts = np.array([[float(s["robots"][ROBOT]["dof_pos"][j]) for j in ARM] for s in init])
     arm = starts.mean(0), starts.std(0), starts.min(0), starts.max(0)
     ik = HandIK(env) if augment.copies and augment.move else None
+    assert not (lost and augment.max_delay), "the file has no finger positions for steps that a delay adds"
     for i in numbers:
         demo = action_matrix(actions[i])
-        demo[:, :2] = command_targets(demo[:, :2], gripper)
+        in_file = demo[:, :2].copy()
+        demo[:, :2] = command_targets(in_file, gripper)
         demo = trim_still_tail(demo)
         for c in range(1 + augment.copies):  # copy 0 = the demonstration itself
             rng, ok = np.random.default_rng([i, c]), False
@@ -199,9 +203,18 @@ def episodes(env, spec: TaskSpec, init: list, actions: list, numbers, gripper: s
                     executed = labels
                 if c and (augment.arm_std or augment.max_delay):
                     labels, executed = disturb(labels, rng, augment.arm_std, augment.max_delay)
+                if lost:
+                    labels = np.concatenate([in_file[: len(labels)], labels[:, 2:]], 1)
                 log, ok = record(state, labels, executed)
                 yield {"demo": i, "copy": c, "trial": trial, "steps": len(labels), "kept": bool(ok)}, log if ok else None
                 if ok:
                     break
             if c == 0 and not ok:
                 break  # no new episodes from a demonstration that does not work
+
+
+def finger_positions(states: np.ndarray) -> np.ndarray:
+    """(T, 9) measured joints of one episode -> (T, 2) finger targets as the LIBERO files have them: the position one step later."""
+    from roboverse_learn.il.policies.h_a2a.gripper_commands import positions_as_targets
+
+    return positions_as_targets(np.concatenate([states[1:, :2], states[-1:, :2]]))

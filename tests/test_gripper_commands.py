@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets, commands_from_motion, positions_as_targets, recover_commands
+from roboverse_learn.il.policies.h_a2a.gripper_commands import command_targets, commands_from_motion, episode_commands, positions_as_targets, recover_commands
 
 
 def demo(width, jitter=0.0, seed=0):
@@ -55,3 +55,12 @@ def test_a_grasp_that_springs_back_is_no_release_after_the_settling_time():
     b = recover_commands(f, "motion", settle=6)
     np.testing.assert_array_equal(np.flatnonzero(np.diff(b)) + 1, [3, 53])
     np.testing.assert_array_equal(command_targets(f, "motion", settle=6)[:, 0] == 0.0, b == 1)
+
+
+def test_episodes_are_read_one_by_one():
+    """The first one ends with a closed hand, the second one starts open: no release between them."""
+    closed_end, normal = demo(0.012)[:40], demo(0.026)
+    f = np.repeat(np.r_[closed_end, normal][:, None], 2, 1)
+    b = episode_commands(f, np.array([40, 40 + len(normal)]))
+    np.testing.assert_array_equal(b, np.r_[commands_from_motion(closed_end, settle=6), commands_from_motion(normal, settle=6)])
+    assert b[39] == 1 and b[40] == 0 and b[40:].max() == 1

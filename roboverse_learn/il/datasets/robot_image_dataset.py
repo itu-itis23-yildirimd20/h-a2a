@@ -4,6 +4,7 @@ from typing import Dict
 import numba
 import numpy as np
 import torch
+from roboverse_learn.il.policies.h_a2a.gripper_commands import episode_commands
 from roboverse_learn.il.utils.normalize_util import get_image_range_normalizer
 from roboverse_learn.il.utils.pytorch_util import dict_apply
 from roboverse_learn.il.utils.replay_buffer import ReplayBuffer
@@ -36,6 +37,9 @@ class RobotImageDataset(BaseImageDataset):
             # keys=['head_camera', 'front_camera', 'left_camera', 'right_camera', 'state', 'action'],
             keys=["head_camera", "state", "action"],
         )
+        # open / closed at every step, the labels of H-A2A v5. Needs whole episodes, so it cannot be computed from a window.
+        closed = episode_commands(self.replay_buffer["action"][:, :2], self.replay_buffer.episode_ends)
+        self.replay_buffer.data["gripper_closed"] = closed[:, None]
 
         val_mask = get_val_mask(n_episodes=self.replay_buffer.n_episodes, val_ratio=val_ratio, seed=seed)
         train_mask = ~val_mask
@@ -137,6 +141,7 @@ class RobotImageDataset(BaseImageDataset):
                 "agent_pos": agent_pos,  # B, T, D
             },
             "action": action,  # B, T, D
+            "gripper_closed": samples["gripper_closed"][..., 0].to(device, non_blocking=True),  # B, T
         }
 
 

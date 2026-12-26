@@ -61,8 +61,11 @@ def test_data_versions_are_compared_method_by_method(tmp_path):
         write(tmp_path, "bowl_recorded_common", "a2a", s, 40 + s)
         write(tmp_path, "bowl_motion_common", "a2a", s, 90 + s)
         write(tmp_path, "bowl_recorded_common", "a2a_th", s, 90 + s)  # no counterpart yet
+        write(tmp_path, "stack_cube_300_lost_90ep", "h_a2a_v5_full", s, 20 + s)
+        write(tmp_path, "stack_cube_300_90ep", "h_a2a_v5_full", s, 70 + s)
     text = report(load([tmp_path], "test"))
     assert "| bowl | a2a | +0.500 | +0.40 to +0.60 | 0.008 | permutation |" in text and "| bowl | a2a_th |" not in text
+    assert "| stack_cube_300_90ep | h_a2a_v5_full | +0.500 |" in text
 
 
 def test_policies_of_one_checkpoint_are_compared_in_pairs(tmp_path):

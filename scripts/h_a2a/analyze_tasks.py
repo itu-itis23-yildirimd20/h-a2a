@@ -117,14 +117,14 @@ def report(data) -> str:
         out.append("")
     lines = []
     for name in data:
-        fixed = name.replace("_recorded_common", "_motion_common")
-        if name.endswith("_recorded_common") and fixed in data:
+        fixed = name.replace("_recorded_common", "_motion_common").replace("_lost", "")
+        if fixed != name and fixed in data:
             for m in data[name]:
                 c = compare({"before": data[name][m], "after": data[fixed].get(m, {})}, "before", "after")
                 if c:
                     lines.append(f"| {fixed.removesuffix('_motion_common')} | {m} | {c[0]:+.3f} | {c[1][0]:+.2f} to {c[1][1]:+.2f} | {c[2]:.3f} | {c[3]} |")
     if lines:
-        out += ["## Recovered minus recorded gripper commands, same demonstrations", "", "| task | method | difference | 95% interval | two-sided p | test |", "| --- | --- | --- | --- | --- | --- |", *lines, ""]
+        out += ["## With minus without the gripper commands, same demonstrations", "", "| task | method | difference | 95% interval | two-sided p | test |", "| --- | --- | --- | --- | --- | --- |", *lines, ""]
     return "\n".join(out)
 
 

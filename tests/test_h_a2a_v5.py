@@ -76,6 +76,26 @@ def test_gripper_loss_trains_only_the_heads(pair):
     assert len(heads) == sum(k.startswith(HEADS) for k, _ in policy.named_parameters()) and all(g.abs().sum() > 0 for g in heads.values())
 
 
+def test_labels_are_commands_also_where_the_targets_are_finger_positions(pair):
+    policy = pair[1]
+
+    def losses(batch):
+        out = {}
+        for policy.gripper_labels in ("threshold", "motion"):
+            torch.manual_seed(1)
+            policy.compute_loss(batch)
+            out[policy.gripper_labels] = policy.last_metrics["full_loss"]
+        return out
+
+    batch = fake_batch()
+    commands = losses(batch)
+    assert commands["motion"] == commands["threshold"]
+    fingers = batch["action"][..., :2]
+    fingers[fingers == 0] = 0.025  # the fingers stop at a wide object: the 0.02 rule reads "open"
+    positions = losses(batch)
+    assert positions["motion"] != positions["threshold"]
+
+
 def test_heads_run_in_full_precision_in_mixed_precision_training(pair):
     policy = pair[1]
     seen = []

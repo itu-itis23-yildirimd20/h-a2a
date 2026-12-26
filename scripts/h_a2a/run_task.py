@@ -19,11 +19,12 @@ thresholded fingers ("<method>_th"), H-A2A v5 checkpoints with each gripper netw
     <store>/eval/<data>/<method>/seed<k>/<split>/ summary.json, episodes.jsonl, config.json, episodes.tar (per-step logs),
                                                   videos/ (every tenth episode of seed 0)
 
-<data> is the task's name for the normal data (gripper commands recovered from the finger motion). Other versions get their own name:
-"bowl_recorded" for --gripper recorded, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train
-on the same demonstrations: those that reach the goal in simulation with either version of the commands. "stove_pan_firm_moved4" adds
-4 episodes per demonstration with new object positions (demo_augment.py). Runs with another training length get a suffix, e.g.
-"stack_cube_300_90ep".
+<data> is the task's name for the normal data, in which the finger targets are gripper commands (recovered from the finger motion where the
+file has none). Other versions get their own name: "bowl_lost" has the same images, joints and arm targets as "bowl", but the finger targets
+are finger positions, as in RoboVerse's LIBERO files (collect_task.py --lost). "bowl_recorded" for --gripper recorded, where the robot also
+executes these positions, and "bowl_recorded_common" / "bowl_motion_common" with --common, where both versions train on the demonstrations
+that reach the goal either way. "stove_pan_firm_moved4" adds 4 episodes per demonstration with new object positions (demo_augment.py). Runs
+with another training length get a suffix, e.g. "stack_cube_300_90ep".
 """
 
 from __future__ import annotations
@@ -47,15 +48,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 POLL = 20  # seconds between two looks at a running training
 
-# The experiments of the report, one plan per team member. Bowl compares the two versions of the gripper commands on the same
-# demonstrations; Stove + Pan compares the demonstrations alone with additional episodes at new object positions, both with fingers
-# that do not let the pan turn (task_sim.py); Stack Cube has six times the data and trains longer, see README. A2A itself is not in
-# the list because every v5 checkpoint contains it.
+# The experiments of the report, one plan per team member: every task with its gripper commands and with these commands lost. Stove + Pan
+# runs with fingers that do not let the pan turn (task_sim.py); Stack Cube has six times the data and trains longer, see README. A2A
+# itself is not in the list because every v5 checkpoint contains it.
 METHODS = ["h_a2a_v5", "h_a2a_v2b"]
 PLANS = {
-    "bowl": [{"task": "bowl", "gripper": "recorded", "common": "motion"}, {"task": "bowl", "gripper": "motion", "common": "recorded"}],
-    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}],
-    "stove_pan": [{"task": "stove_pan_firm"}, {"task": "stove_pan_firm", "moved": 4}],
+    "bowl": [{"task": "bowl"}, {"task": "bowl", "lost": True}],
+    "stack_cube": [{"task": "stack_cube_300", "epochs": 90}, {"task": "stack_cube_300", "epochs": 90, "lost": True}],
+    "stove_pan": [{"task": "stove_pan_firm"}, {"task": "stove_pan_firm", "lost": True}],
 }
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
 A2A_EVALUATIONS = [("", []), ("_th", ["--gripper_threshold"])]
@@ -121,10 +121,10 @@ def store_copy(src: pathlib.Path, dst: pathlib.Path):
     os.replace(tmp, dst)
 
 
-def data_name(task, gripper, common=None, moved=0) -> str:
+def data_name(task, gripper, common=None, moved=0, lost=False) -> str:
     """Folder name of a data version, so that runs on different data never share a checkpoint or an episode file."""
     name = task if gripper == "motion" and not common else f"{task}_{gripper}" + ("_common" if common else "")
-    return name + (f"_moved{moved}" if moved else "")
+    return name + ("_lost" if lost else "") + (f"_moved{moved}" if moved else "")
 
 
 def common_subset(src: pathlib.Path, other: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
@@ -159,9 +159,12 @@ def common_subset(src: pathlib.Path, other: pathlib.Path, dst: pathlib.Path) -> 
     return dst
 
 
-def get_data(task, gripper, store, jobs, moved=0) -> pathlib.Path:
-    """The training data of a task, with `moved` additional episodes per demonstration at new object positions."""
-    variant = f"_moved{moved}" if moved else ""
+def get_data(task, gripper, store, jobs, moved=0, lost=False) -> pathlib.Path:
+    """
+    The training data of a task, with `moved` additional episodes per demonstration at new object positions, or with finger positions
+    in the place of the gripper commands (lost).
+    """
+    variant = ("_lost" if lost else "") + (f"_moved{moved}" if moved else "")
     zarr = ROOT / "data_policy" / f"h_a2a_{task}_{gripper}{variant}.zarr"
     tar = store / "data" / f"{task}_{gripper}{variant}.zarr.tar"
     if zarr.exists():
@@ -172,7 +175,7 @@ def get_data(task, gripper, store, jobs, moved=0) -> pathlib.Path:
         subprocess.run(["tar", "xf", tar, "-C", zarr.parent], check=True)
         return zarr
     print(f"== data: replaying the demonstrations of {task} ({jobs} processes)", flush=True)
-    more = ["--copies", str(moved), "--move", "--variant", variant[1:]] if moved else []
+    more = ["--lost"] * lost + (["--copies", str(moved), "--move", "--variant", f"moved{moved}"] if moved else [])
     sh([sys.executable, HERE / "collect_task.py", "--task", task, "--gripper", gripper, "--jobs", str(jobs), *more], ROOT / "logs" / f"collect_{task}_{gripper}{variant}.log")
     info = json.loads(zarr.with_suffix(".json").read_text())
     print(f"== data: kept {info['kept']} of {info['replayed']} demonstrations, {info['episodes']} episodes, {info['frames']} frames", flush=True)
@@ -325,7 +328,7 @@ def runs(args) -> list[argparse.Namespace]:
     parts = PLANS[args.plan] if args.plan else [{}]
     out = [argparse.Namespace(**{**vars(args), **part}) for part in parts]
     for a in out:
-        a.data = data_name(a.task, a.gripper, a.common, a.moved) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
+        a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
     return out
 
 
@@ -339,6 +342,7 @@ def main():
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
     ap.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
     ap.add_argument("--moved", type=int, default=0, help="additional training episodes per demonstration, with new object positions")
+    ap.add_argument("--lost", action="store_true", help="finger targets are finger positions instead of gripper commands, as in RoboVerse's LIBERO files")
     ap.add_argument("--store", type=pathlib.Path, required=True)
     ap.add_argument("--split", choices=["test", "dev", "demos"], default="test", help="demos: the initial states seen in training")
     ap.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)), help="simulator processes for data and evaluation")
@@ -356,7 +360,7 @@ def main():
     zarrs = []
     for a in parts:
         assert not (a.moved and a.common), "new object positions and shared demonstrations cannot be combined"
-        zarr = get_data(a.task, a.gripper, a.store, a.jobs, a.moved)
+        zarr = get_data(a.task, a.gripper, a.store, a.jobs, a.moved, a.lost)
         if a.common:
             zarr = common_subset(zarr, get_data(a.task, a.common, a.store, a.jobs), zarr.with_name(f"h_a2a_{a.data}_{a.common}.zarr"))
         zarrs.append(zarr)

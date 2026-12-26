@@ -83,3 +83,9 @@ def test_count_reads_folder_and_archive(tmp_path, archive):
         folder.rmdir()
     out = fm.count(tmp_path)
     assert (out["rollouts"], out["failures"], out["tipped"], out["knocked over"], out["misplaced"]) == (3, 2, 1, 1, 0)
+
+
+def test_hand_success_leaves_out_what_the_arm_tipped():
+    sums = {"rollouts": 10, "failures": 5, "tipped": 3}
+    assert fm.hand_success(sums) == pytest.approx(5 / 7)
+    assert np.isnan(fm.hand_success({"rollouts": 2, "failures": 2, "tipped": 2}))

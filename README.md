@@ -48,6 +48,15 @@ demonstrations (those of the first 800 that reach the goal). Two limits: these d
 run 5 mm into the soft contact and spring back, which it otherwise reads as a release. The LIBERO data are built with `settle=0`; with
 6, the replays reach 50/50 on Bowl and 34/50 on Stove + Pan.
 
+Training on the same data shows what the loss alone does to a policy (object poses instead of images, 300 demonstrations, 22,500 steps,
+100 dev starts, two trainings). The motion rule returns the stored commands exactly, so it also restores the first row. Where the object is
+as wide as the threshold, neither the threshold nor a separate gripper network makes up for the lost command:
+
+| Stack Cube | A2A | A2A-Th | H-A2A v5 |
+| --- | --- | --- | --- |
+| commands as stored | 0.80, 0.86 | 0.81, 0.86 | 0.80, 0.86 |
+| commands removed as in the LIBERO files (`state_study.py run --remove_command`) | 0.00, 0.00 | 0.23, 0.28 | 0.25, 0.28 |
+
 - `roboverse_learn/il/policies/h_a2a/gripper_commands.py` recovers the commands (`--gripper motion`, the default of the new scripts).
 - `python scripts/h_a2a/replay_gripper.py --task bowl` reproduces the table row by row; the last row is
   `--task stack_cube --demos 0 100 --remove_command --settle 6`.
@@ -89,15 +98,21 @@ python scripts/h_a2a/run_task.py --plan stove_pan --store <folder> --preflight  
 python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>                 # also: bowl, stack_cube
 ```
 
-`--gripper recorded` trains on the commands as they are in the files, and `--common <other version>` keeps only the demonstrations that
-both versions replay successfully (36 of 50 on Bowl), so that two versions differ in the commands alone. Every version has its own
-results folder, e.g. `bowl_recorded_common` and `bowl_motion_common`.
-
 The plans (`PLANS` in `run_task.py`) train H-A2A v5 (below) and v2b on five seeds; A2A and A2A-Th are evaluated from the v5
-checkpoints, which contain them. Bowl runs both versions of the commands on the same demonstrations. Stove + Pan also trains on
-additional episodes with new object positions (`--moved 4`, `demo_augment.py`), drawn from the same area as the evaluation starts. No
-evaluation start is among them: the nearest training start is at least 0.26 cm away (pan and moka pot together), 0.8 cm in the median and
-1.3 cm without the new positions. Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study, A2A, success on new starts, one seed each:
+checkpoints, which contain them. Every task is trained twice, with the gripper commands and with these commands lost (`--lost`, results
+folder `<task>_lost`). In both versions the robot executes the commands in the replays, so images, joints and arm targets are identical
+and only the two finger targets differ. Without the commands these are the finger positions of RoboVerse's file on Bowl and Stove + Pan; on
+Stack Cube, whose file has the commands, they are the positions measured one step later, which is what the LIBERO files contain. Replaying
+such targets fails too often to train on the result (1 of 50 replays reaches the goal on `stove_pan_firm`, 41 on Bowl).
+
+Two other data versions are not in the plans. `--gripper recorded` also executes the finger positions of the file, and
+`--common <other version>` keeps only the demonstrations that both versions replay successfully (36 of 50 on Bowl): results folders
+`bowl_recorded_common` and `bowl_motion_common`. `--moved 4` (`demo_augment.py`) adds four episodes per demonstration at new object
+positions, drawn from the same area as the evaluation starts. No evaluation start is among them: on Stove + Pan the nearest training start is
+at least 0.26 cm away (pan and moka pot together), 0.8 cm in the median and 1.3 cm without the new positions.
+
+Stack Cube uses 300 demonstrations and 90 epochs, because its cubes start in a 35 x 50 cm area. State-based study, A2A, success on new starts,
+one seed each:
 
 | Stack Cube | 7,500 steps (30 epochs) | 22,500 steps (90 epochs) |
 | --- | --- | --- |
@@ -120,10 +135,12 @@ Choices are made on the `dev` states only (`--split dev`), final numbers come fr
 | `scripts/h_a2a/collect_task.py`, `evaluate_task.py`, `run_task.py` | data, closed-loop evaluation, resumable queue |
 | `scripts/h_a2a/analyze_tasks.py` | results tables, intervals and exact tests from one or several results folders |
 | `scripts/h_a2a/failure_modes.py` | what went wrong in the failed rollouts: object tipped before the grasp, not lifted, something else knocked over, not released, misplaced |
+| `scripts/h_a2a/reach_study.py` | does the hand go where the object is? hand at the grasp against the object's start, for demonstrations and rollouts |
 | `scripts/h_a2a/demo_augment.py` | new training episodes from the demonstrations: new object positions, disturbed replays |
 | `scripts/h_a2a/state_study.py` | the same policies on object poses instead of images: minutes per run on a CPU, for choosing what to train |
 | `scripts/h_a2a/contact_study.py` | does the simulator hold an object as LIBERO recorded it? |
 | `scripts/h_a2a/gripper_study.py` | several gripper networks on the same finished arm: what must the network see, what should it be asked |
+| `scripts/h_a2a/hand_test.py` | how good is the hand alone? the arm follows a path that is known to work, the policy moves only the fingers |
 | `policies/h_a2a/h_a2a_v5_policy.py` | H-A2A v5: A2A for the arm, a separate network that follows the arm path for the gripper |
 | `policies/h_a2a/h_a2a_v3_policy.py`, `h_a2a_v4_policy.py` | earlier attempts: late-switch training examples; one decoder for both |
 
@@ -146,20 +163,22 @@ one run varies by about ± 0.04, p from exact McNemar tests over two runs):
 
 | 100 dev starts, one number per training | H-A2A v2b | A2A | A2A-Th | **v5** | v5 `_scene` | v5 `_path` |
 | --- | --- | --- | --- | --- | --- | --- |
-| Stove + Pan (`stove_pan_firm`), 42 demonstrations | 0.72, 0.57 | 0.86, 0.84, 0.91 | 0.86, 0.85, 0.91 | 0.89, 0.88, 0.93 | 0.88, 0.90, 0.88 | 0.86, 0.83, 0.89 |
-| the same with new object positions, 209 episodes | | 0.98, 0.92, 0.92 | 0.97, 0.92, 0.91 | 0.98, 0.97, 0.90 | 0.96, 0.99, 0.91 | 0.75, 0.93, 0.93 |
+| Stove + Pan (`stove_pan_firm`), 42 demonstrations | 0.72, 0.57, 0.80 | 0.86, 0.84, 0.91 | 0.86, 0.85, 0.91 | 0.89, 0.88, 0.93 | 0.88, 0.90, 0.88 | 0.86, 0.83, 0.89 |
+| the same with new object positions, 209 episodes | 0.79, 0.64, 0.81 | 0.98, 0.92, 0.92 | 0.97, 0.92, 0.91 | 0.98, 0.97, 0.90 | 0.96, 0.99, 0.91 | 0.75, 0.93, 0.93 |
 | Stove + Pan with the first finger contact, 34 demonstrations | 0.60, 0.61, 0.70 | 0.87, 0.87, 0.84 | 0.91, 0.83, 0.83 | 0.86, 0.92, 0.84 | 0.87, 0.91, 0.76 | 0.82, 0.89, 0.82 |
 | Bowl, recorded commands, 36 demonstrations | 0.84 | 0.84, 0.82 | 0.92, 0.97 | 0.95, 0.96 | 0.87, 0.92 | 0.49, 0.75 |
 | Bowl, corrected commands, the same 36 | 0.94 | 0.97, 0.95 | 0.97, 0.93 | 0.97, 0.98 | 0.96, 0.99 | 1.00, 0.93 |
 | Stack Cube, stored commands, 300 demonstrations, 22,500 steps | 0.81 | 0.80, 0.86 | 0.81, 0.86 | 0.80, 0.86 | 0.80, 0.83 | 0.77, 0.85 |
+| the same with the commands removed | | 0.00, 0.00 | 0.23, 0.28 | 0.25, 0.28 | 0.18, 0.25 | 0.11, 0.22 |
 
-Means on `stove_pan_firm`: 0.65 for v2b, 0.87 for A2A, 0.87 for A2A-Th, 0.90 for v5; with new object positions 0.94, 0.93 and 0.95 for the
-last three. The differences between these three are within chance (same starts, three trainings, exact McNemar tests of v5 against the
-other two: p = 0.14 to 0.68). The v2b values on Bowl come from all demonstrations of a version (37 and 47), the others from the shared 36.
+Means on `stove_pan_firm`: 0.70 for v2b, 0.87 for A2A, 0.87 for A2A-Th, 0.90 for v5; with new object positions 0.75, 0.94, 0.93 and 0.95.
+The differences between the last three are within chance (same starts, three trainings, exact McNemar tests of v5 against the other
+two: p = 0.14 to 0.68). The v2b values on Bowl come from all demonstrations of a version (37 and 47), the others from the shared 36.
 In the first two runs with the first finger contact and on Bowl with recorded commands, the v5 network was fitted on the finished arm, in
 all others together with it; the arm is the same either way. So v5 repairs the event head, does better than A2A when the commands are lost
 and as well as A2A when they are right. It is as good as A2A-Th, not better; on lost commands both rest on the same 0.02 m rule, which
-A2A-Th applies to its output and v5 to the labels of its gripper network.
+A2A-Th applies to its output and v5 to the labels of its gripper network. The rule fits the thin rim of the bowl; on the cube, which is as
+wide as the threshold, both reach only about 0.25 without the commands.
 
 Two separate things go wrong on Stove + Pan: a finger comes down on the handle and tips the pan before the grasp, or the lifted pan hangs
 down and knocks over the moka pot. The finger contact cures the second, new object positions (`--moved 4`) reduce the first, and only both
@@ -320,7 +339,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 153 passed
+python -m pytest tests -q                         # 166 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):

@@ -13,6 +13,9 @@ Every failure gets the first name that fits:
 
 A close command belongs to the object if the hand is nearer to it than to the target; on Stove + Pan the first one belongs to the knob
 of the stove.
+
+An object that is tipped before the hand closes on it is the arm's failure: no gripper command can save that rollout. The last column
+leaves those rollouts out and gives the success of the others, so that methods with a different hand can be compared by their hand.
 """
 
 from __future__ import annotations
@@ -80,6 +83,12 @@ def count(run: pathlib.Path) -> dict:
     return out
 
 
+def hand_success(sums: dict) -> float:
+    """Success of the rollouts in which the arm left the object standing until the hand closed on it."""
+    fair = sums["rollouts"] - sums["tipped"]
+    return (sums["rollouts"] - sums["failures"]) / fair if fair else float("nan")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--store", nargs="+", required=True)
@@ -93,9 +102,9 @@ def main():
             for k, v in count(f.parent).items():
                 sums[k] = sums.get(k, 0) + v
     columns = ("seeds", "rollouts", "failures", *MODES)
-    print("| data | method | " + " | ".join(columns) + " |\n|" + " --- |" * (len(columns) + 2))
+    print("| data | method | " + " | ".join(columns) + " | success if not tipped |\n|" + " --- |" * (len(columns) + 3))
     for (data, method), sums in total.items():
-        print(f"| {data} | {method} | " + " | ".join(str(sums[k]) for k in columns) + " |")
+        print(f"| {data} | {method} | " + " | ".join(str(sums[k]) for k in columns) + f" | {hand_success(sums):.2f} |")
 
 
 if __name__ == "__main__":

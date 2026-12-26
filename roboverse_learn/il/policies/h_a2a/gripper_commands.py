@@ -34,6 +34,7 @@ from .labels import CLOSED_VALUE, OPEN_VALUE, THRESHOLD
 
 MODES = ("recorded", "threshold", "motion")
 DELTA = 0.003  # 3 mm per finger: above the jitter of a held object, below any deliberate motion
+SETTLE = 6  # steps in which a grasp may spring back, for the labels of H-A2A v5: right on Stack Cube, no change on Bowl, 16 of 12,091 steps on Stove + Pan
 
 
 def commands_from_motion(opening: np.ndarray, delta: float = DELTA, release_margin: float = 0.001, settle: int = 0) -> np.ndarray:
@@ -72,6 +73,15 @@ def recover_commands(fingers: np.ndarray, mode: str, delta: float = DELTA, settl
     if mode == "motion":
         return commands_from_motion(f.mean(axis=1), delta=delta, settle=settle)
     raise ValueError(f"mode must be one of {MODES[1:]}, got {mode}")
+
+
+def episode_commands(fingers: np.ndarray, ends: np.ndarray, settle: int = SETTLE) -> np.ndarray:
+    """
+    Open / closed at every step of a data set, by the motion rule: (N, 2) finger targets of all episodes, which stop at `ends` -> (N,)
+    int64. The targets may be commands (the rule returns them) or finger positions as in the LIBERO files, on objects of any width.
+    """
+    starts = np.r_[0, np.asarray(ends)[:-1]]
+    return np.concatenate([recover_commands(fingers[s:e], "motion", settle=settle) for s, e in zip(starts, ends)])
 
 
 def command_targets(fingers: np.ndarray, mode: str, delta: float = DELTA, settle: int = 0) -> np.ndarray:

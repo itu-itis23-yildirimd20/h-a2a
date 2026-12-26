@@ -9,11 +9,15 @@ Differences from collect_bowl.sh + build_bowl_zarr.sh (kept for the first-stage 
   * same camera, lights and reset as evaluate_task.py, frames stored without video compression
   * several worker processes
   * --copies adds episodes made from the same demonstrations, e.g. for new object positions with --move (demo_augment.py)
+  * --lost stores finger positions instead of the executed commands: the ones in the file on the LIBERO tasks, whose files have nothing
+    else, and the measured ones of the next step on Stack Cube. Images, joints and arm targets are the same with and without it.
 
     python scripts/h_a2a/collect_task.py --task stack_cube --gripper motion --jobs 4
     -> data_policy/h_a2a_stack_cube_motion.zarr (+ .json with one line per replay)
     python scripts/h_a2a/collect_task.py --task stove_pan --copies 4 --move --variant moved4 --jobs 4
     -> data_policy/h_a2a_stove_pan_motion_moved4.zarr
+    python scripts/h_a2a/collect_task.py --task bowl --lost --jobs 4
+    -> data_policy/h_a2a_bowl_motion_lost.zarr
 """
 
 from __future__ import annotations
@@ -31,17 +35,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import numpy as np
-from demo_augment import Augment, episodes
+from demo_augment import Augment, episodes, finger_positions
 from task_sim import ROOT, SPECS, action_dict, fingers_open, load_traj, make_env, observe
 
 EXTRA_STEPS = 10  # the last target is held this long, so the recording ends with a settled scene
 
 
-def zarr_path(task: str, gripper: str, variant: str | None = None) -> pathlib.Path:
-    return ROOT / "data_policy" / f"h_a2a_{task}_{gripper}{'_' + variant if variant else ''}.zarr"
+def zarr_path(task: str, gripper: str, variant: str | None = None, lost: bool = False) -> pathlib.Path:
+    return ROOT / "data_policy" / f"h_a2a_{task}_{gripper}{'_lost' if lost else ''}{'_' + variant if variant else ''}.zarr"
 
 
-def replay(env, spec, init_state, labels, executed):
+def replay(env, spec, init_state, labels, executed, lost=False):
     """Execute one episode and hold its last target for EXTRA_STEPS: frames, measured joints, labels and success per step."""
     obs, _ = env.reset(states=[init_state])
     rgb, state, act, ok, closed = [], [], [], [], False
@@ -53,7 +57,10 @@ def replay(env, spec, init_state, labels, executed):
         obs, _, suc, _, _ = env.step(action_dict(executed[i]))
         closed |= bool(executed[i][0] < 0.02)
         ok.append(bool(suc[0]) and closed and (fingers_open(observe(obs, spec)[0]) or not spec.needs_release))
-    return {"rgb": np.moveaxis(np.stack(rgb), -1, 1), "state": np.array(state, np.float32), "action": np.array(act, np.float32)}, ok[-1]
+    state, act = np.array(state, np.float32), np.array(act, np.float32)
+    if lost and spec.has_commands:
+        act[:, :2] = finger_positions(state)
+    return {"rgb": np.moveaxis(np.stack(rgb), -1, 1), "state": state, "action": act}, ok[-1]
 
 
 def worker(args, part: pathlib.Path):
@@ -63,7 +70,8 @@ def worker(args, part: pathlib.Path):
     lo, hi = args.demos or spec.demos
     augment = Augment(args.copies, args.move, args.arm_std, args.max_delay)
     t0 = time.time()
-    for row, log in episodes(env, spec, init, actions, range(lo + args.worker, hi, args.jobs), args.gripper, augment, lambda *x: replay(env, spec, *x)):
+    numbers = range(lo + args.worker, hi, args.jobs)
+    for row, log in episodes(env, spec, init, actions, numbers, args.gripper, augment, lambda *x: replay(env, spec, *x, args.lost), lost=args.lost and not spec.has_commands):
         if log is not None:
             np.savez(part / f"{row['copy']:03d}_{row['demo']:04d}.npz", **log)
         with open(part / f"log_{args.worker}.jsonl", "a") as f:
@@ -78,6 +86,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", choices=list(SPECS), required=True)
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
+    ap.add_argument("--lost", action="store_true", help="store finger positions instead of the executed gripper commands")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--demos", type=int, nargs=2, help="index range (default: the task's training demonstrations)")
     ap.add_argument("--copies", type=int, default=0, help="new episodes per demonstration (demo_augment.py)")
@@ -96,13 +105,13 @@ def main():
 
     import zarr
 
-    out = args.out or zarr_path(args.task, args.gripper, args.variant)
+    out = args.out or zarr_path(args.task, args.gripper, args.variant, args.lost)
     part = out.with_suffix(".parts")
     shutil.rmtree(part, ignore_errors=True)
     part.mkdir(parents=True)
     cmd = [sys.executable, __file__, "--task", args.task, "--gripper", args.gripper, "--jobs", str(args.jobs), "--part", str(part)]
     cmd += ["--copies", str(args.copies), "--arm_std", str(args.arm_std), "--max_delay", str(args.max_delay)]
-    cmd += ["--move"] if args.move else []
+    cmd += ["--move"] * args.move + ["--lost"] * args.lost
     cmd += ["--demos", *map(str, args.demos)] if args.demos else []
     # the first worker downloads missing assets alone (parallel downloads of one file lock each other out)
     procs = [subprocess.Popen([*cmd, "--worker", "0"])]
@@ -133,7 +142,7 @@ def main():
         n += len(ep["action"])
         ends.append(n)
     root.create_group("meta").create_dataset("episode_ends", data=np.array(ends, np.int64), compressor=comp)
-    info = {"task": args.task, "gripper": args.gripper, "variant": args.variant, "replayed": len(clean), "kept": sum(r["kept"] for r in clean), "episodes": len(ends), "frames": n, "demos": rows}
+    info = {"task": args.task, "gripper": args.gripper, "lost": args.lost, "variant": args.variant, "replayed": len(clean), "kept": sum(r["kept"] for r in clean), "episodes": len(ends), "frames": n, "demos": rows}
     out.with_suffix(".json").write_text(json.dumps(info))
     shutil.rmtree(part)
     print(f"wrote {out}: kept {info['kept']}/{len(clean)} demonstrations, {len(ends)} episodes, {n} frames")

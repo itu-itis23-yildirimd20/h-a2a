@@ -39,6 +39,7 @@ class TaskSpec:
     needs_release: bool  # success requires an open gripper at the end
     cubes: tuple[str, ...] = ()  # objects that look the same after a quarter turn (state_study.py)
     pick_event: int = 0  # number of gripper switches before the first grasp of `grasped` (demo_augment.py)
+    has_commands: bool = False  # the file stores the gripper commands; the LIBERO files store finger positions instead (gripper_commands.py)
     finger_condim: int = 3  # MuJoCo contact dimension of the fingers: 3 slides (RoboVerse), 4 also resists twisting
     # new initial states: box (x_lo, x_hi, y_lo, y_hi) per moving object. None = the file has spare demonstrations
     boxes: dict | None = field(default=None, hash=False)
@@ -85,6 +86,7 @@ SPECS = {
         max_step=300,
         demos=(0, 100),
         needs_release=False,  # the demonstrations end while the cube is still held
+        has_commands=True,
         cubes=("cube", "base"),
         test_demos=(900, 1000),
         dev_demos=(800, 900),

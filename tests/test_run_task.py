@@ -59,7 +59,7 @@ def queue(tmp_path, monkeypatch):
     monkeypatch.setattr(run_task, "ROOT", tmp_path / "repo")
     monkeypatch.setattr(run_task, "sh", fake_sh)
     monkeypatch.setattr(run_task, "slim_checkpoint", lambda src, dst: dst.write_text(src.read_text()))
-    monkeypatch.setattr(run_task, "get_data", lambda task, gripper, store, jobs, moved=0: tmp_path / f"{task}_{gripper}{moved or ''}.zarr")
+    monkeypatch.setattr(run_task, "get_data", lambda task, gripper, store, jobs, moved=0, lost=False: tmp_path / f"{task}_{gripper}{moved or ''}{'_lost' * lost}.zarr")
     monkeypatch.setattr(run_task, "common_subset", lambda src, other, dst: dst)
     monkeypatch.setattr(run_task, "evaluate", lambda task, name, seed, ckpt, options, store, args: evaluated.append((args.data, " ".join([name, *options]), ckpt.read_text())))
 
@@ -73,13 +73,13 @@ def queue(tmp_path, monkeypatch):
 def test_every_data_version_trains_its_own_checkpoint(queue):
     """One session runs several versions in a row; none may pick up the checkpoint or the episodes of another."""
     go, trained, evaluated, store = queue
-    versions = [["motion"], ["recorded"], ["motion", "--common", "recorded"], ["recorded", "--common", "motion"], ["motion", "--epochs", "90"], ["motion", "--moved", "4"]]
+    versions = [["motion"], ["recorded"], ["motion", "--common", "recorded"], ["recorded", "--common", "motion"], ["motion", "--epochs", "90"], ["motion", "--moved", "4"], ["motion", "--lost"]]
     for v in versions * 2:  # the second round finds everything finished
         go("--task", "bowl", "--methods", "a2a", "--seeds", "0", "--gripper", *v)
-    assert len(trained) == len(set(trained)) == 6
-    assert len({name for name, _, _ in evaluated}) == 6
-    assert len({(name, ckpt) for name, _, ckpt in evaluated}) == 6  # each version always sees its own checkpoint
-    assert {p.name for p in (store / "runs").iterdir()} == {"bowl", "bowl_recorded", "bowl_motion_common", "bowl_recorded_common", "bowl_90ep", "bowl_moved4"}
+    assert len(trained) == len(set(trained)) == 7
+    assert len({name for name, _, _ in evaluated}) == 7
+    assert len({(name, ckpt) for name, _, ckpt in evaluated}) == 7  # each version always sees its own checkpoint
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl", "bowl_recorded", "bowl_motion_common", "bowl_recorded_common", "bowl_90ep", "bowl_moved4", "bowl_lost"}
 
 
 def test_one_training_of_v5_is_evaluated_as_five_policies(queue):
@@ -97,13 +97,13 @@ def test_plans_run_every_part_seed_by_seed(queue):
     go, trained, evaluated, store = queue
     go("--plan", "bowl", "--seeds", "0", "1")
     assert [(m, s) for _, _, m, s in trained] == [(m, s) for s in "01" for _ in range(2) for m in ("h_a2a_v5", "h_a2a_v2b")]
-    assert [d for d, _, _, _ in trained[:4]] == ["h_a2a_bowl_recorded_common_motion"] * 2 + ["h_a2a_bowl_motion_common_recorded"] * 2
+    assert [d for d, _, _, _ in trained[:4]] == ["bowl_motion"] * 2 + ["bowl_motion_lost"] * 2
     assert {e for _, e, _, _ in trained} == {"30"} and len(evaluated) == 2 * 2 * 6
     go("--plan", "stove_pan", "--seeds", "0", "--methods", "h_a2a_v5")
-    assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0"), ("stove_pan_firm_motion4", "30", "h_a2a_v5", "0")]
+    assert trained[8:] == [("stove_pan_firm_motion", "30", "h_a2a_v5", "0"), ("stove_pan_firm_motion_lost", "30", "h_a2a_v5", "0")]
     go("--plan", "stack_cube", "--seeds", "0", "--methods", "a2a")
-    assert trained[10:] == [("stack_cube_300_motion", "90", "a2a", "0")]
-    assert {p.name for p in (store / "runs").iterdir()} == {"bowl_recorded_common", "bowl_motion_common", "stove_pan_firm", "stove_pan_firm_moved4", "stack_cube_300_90ep"}
+    assert trained[10:] == [("stack_cube_300_motion", "90", "a2a", "0"), ("stack_cube_300_motion_lost", "90", "a2a", "0")]
+    assert {p.name for p in (store / "runs").iterdir()} == {"bowl", "bowl_lost", "stove_pan_firm", "stove_pan_firm_lost", "stack_cube_300_90ep", "stack_cube_300_lost_90ep"}
 
 
 def test_preflight_tries_every_policy_of_every_part(queue):

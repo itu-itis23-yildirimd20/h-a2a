@@ -64,7 +64,7 @@ def fake_batch(close_at=(None, FS, FS + 2, FS + 7, FS + 9, 0)):
             action[i, c:, 0:2] = 0.0
     agent_pos = action.clone()
     agent_pos[..., 0:2] = agent_pos[..., 0:2] * 0.5 + 0.01  # measured != commanded
-    return {"obs": {"head_cam": torch.rand(B, T, 3, IMG, IMG), "agent_pos": agent_pos}, "action": action}
+    return {"obs": {"head_cam": torch.rand(B, T, 3, IMG, IMG), "agent_pos": agent_pos}, "action": action, "gripper_closed": (action[..., 0] < 0.02).long()}
 
 
 # --------------------------------------------------------------------------- configs

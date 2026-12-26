@@ -8,3 +8,4 @@ finger_dims: [0, 1]      # RoboVerse joint_pos order: [finger1, finger2, joint1.
 history_noise_std: 0.0   # A2A-Noise uses 0.1
 head_hidden: 128
 head_dropout: 0.1
+gripper_labels: motion   # open / closed from the finger motion of the whole demonstration; "threshold": finger target < 0.02 m

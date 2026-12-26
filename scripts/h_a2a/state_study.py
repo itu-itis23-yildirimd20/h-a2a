@@ -6,6 +6,7 @@ answered with many seeds before spending GPU time on images. Images remain the r
     python scripts/h_a2a/state_study.py collect --task bowl --gripper motion
     python scripts/h_a2a/state_study.py run --task bowl --gripper motion --policy a2a --seed 0 --split dev
 
+With --lost, both commands use the version of the data that stores finger positions instead of gripper commands (collect_task.py).
 `run` trains, then evaluates on the 100 states of the split; policies that output continuous fingers are evaluated twice,
 as they are and with the 0.02 threshold (A2A-Th). The trained weights stay in eval_outputs/state_study/ckpt, so the same
 command with other --execute values only adds evaluations.
@@ -24,7 +25,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import numpy as np
-from demo_augment import Augment, episodes
+from demo_augment import Augment, episodes, finger_positions
 from task_sim import ROOT, SPECS, action_dict, fingers_open, load_traj, make_env, observe, state_file
 
 OUT = ROOT / "eval_outputs" / "state_study"
@@ -56,9 +57,9 @@ def rollout(env, spec, init_state, act, max_step):
 # ---------------------------------------------------------------------------------------- data
 
 
-def data_path(task, gripper, demos=None, variant=None):
+def data_path(task, gripper, demos=None, variant=None, lost=False):
     """demos: index range other than the task's training demonstrations. variant: name of a set with disturbed replays."""
-    return OUT / "data" / f"{task}_{gripper}{'_%d_%d' % tuple(demos) if demos else ''}{'_' + variant if variant else ''}.npz"
+    return OUT / "data" / f"{task}_{gripper}{'_%d_%d' % tuple(demos) if demos else ''}{'_lost' if lost else ''}{'_' + variant if variant else ''}.npz"
 
 
 def replay(env, spec, init_state, labels, executed):
@@ -75,24 +76,26 @@ def replay(env, spec, init_state, labels, executed):
 
 
 def replay_demos(job):
-    """One worker of collect: (task, gripper, demo numbers, Augment) -> [(row, log or None)]."""
-    task, gripper, numbers, augment = job
+    """One worker of collect: (task, gripper, demo numbers, Augment, lost) -> [(row, log or None)]."""
+    task, gripper, numbers, augment, lost = job
     spec = SPECS[task]
     env = make_env(spec, camera=False)
     init, actions = load_traj(env, spec.traj)
 
     def record(state, labels, executed):
         log = replay(env, spec, state, labels, executed)
+        if lost and spec.has_commands:
+            log["cmd"][:, :2] = finger_positions(log["q"])
         return log, log["chk"][-1]  # success (with an open gripper where the task needs it) still holds at the end
 
-    return list(episodes(env, spec, init, actions, numbers, gripper, augment, record))
+    return list(episodes(env, spec, init, actions, numbers, gripper, augment, record, lost=lost and not spec.has_commands))
 
 
-def collect(task, gripper, demos=None, variant=None, augment=Augment(), jobs=1):
+def collect(task, gripper, demos=None, variant=None, augment=Augment(), jobs=1, lost=False):
     import multiprocessing as mp
 
     numbers = list(range(*(demos or SPECS[task].demos)))
-    parts = [(task, gripper, numbers[w::jobs], augment) for w in range(jobs)]
+    parts = [(task, gripper, numbers[w::jobs], augment, lost) for w in range(jobs)]
     if jobs > 1:
         with mp.get_context("spawn").Pool(jobs) as pool:
             results = [r for part in pool.map(replay_demos, parts) for r in part]
@@ -100,7 +103,7 @@ def collect(task, gripper, demos=None, variant=None, augment=Augment(), jobs=1):
         results = replay_demos(parts[0])
     results.sort(key=lambda r: (r[0]["copy"], r[0]["demo"], r[0]["trial"]))
     info, keep = [r[0] for r in results], [r[1] for r in results if r[1] is not None]
-    path = data_path(task, gripper, demos, variant)
+    path = data_path(task, gripper, demos, variant, lost)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         path,
@@ -123,17 +126,6 @@ def select_episodes(data, keep):
     rows = np.concatenate([np.arange(s, e) for s, e, k in zip(starts, data["ends"], keep) if k])
     lengths = (data["ends"] - starts)[np.asarray(keep)]
     return {**{k: v[rows] for k, v in data.items() if k in ("state", "objects", "action", "executed")}, "ends": np.cumsum(lengths)}
-
-
-def without_command(data):
-    """The same recordings with the gripper command removed as in the LIBERO files: finger target = finger position one step later."""
-    from roboverse_learn.il.policies.h_a2a.gripper_commands import positions_as_targets
-
-    later = np.arange(1, len(data["state"]) + 1)
-    later[data["ends"] - 1] -= 1  # the last step of an episode keeps its own position
-    action = data["action"].copy()
-    action[:, :2] = positions_as_targets(data["state"][later, :2])
-    return {**data, "action": action, "executed": action}
 
 
 def kept_demos(data):
@@ -180,6 +172,7 @@ def train(name, data, seed, steps, width=128, lr=1e-3, overrides=()):
     import random
 
     import torch
+    from roboverse_learn.il.policies.h_a2a.gripper_commands import episode_commands
     from roboverse_learn.il.policies.h_a2a.labels import FINGER_IDX, THRESHOLD
     from roboverse_learn.il.utils.ema_model import EMAModel
     from roboverse_learn.il.utils.lr_scheduler import get_scheduler
@@ -206,12 +199,13 @@ def train(name, data, seed, steps, width=128, lr=1e-3, overrides=()):
     p /= p.sum()
     rng = np.random.default_rng(seed)
     tens = {k: torch.from_numpy(data[k]) for k in ("state", "objects", "action")}
+    closed = torch.from_numpy(episode_commands(data["action"][:, :2], data["ends"]))
     executed = torch.from_numpy((data["executed"][:, FINGER_IDX] < THRESHOLD).astype(np.int64)) if "executed" in data else None
     params, ema_params = [q.detach() for q in model.parameters()], list(ema_model.parameters())
     model.train()
     for step in range(steps):
         r = torch.from_numpy(rows[rng.choice(len(rows), 32, p=p)])
-        batch = {"obs": {"agent_pos": tens["state"][r], "objects": tens["objects"][r]}, "action": tens["action"][r]}
+        batch = {"obs": {"agent_pos": tens["state"][r], "objects": tens["objects"][r]}, "action": tens["action"][r], "gripper_closed": closed[r]}
         if executed is not None:  # in a disturbed replay the last executed command can differ from the label
             batch["gripper_cmd_prev"] = executed[r[:, NOBS - 2]]
         loss = model.compute_loss(batch)
@@ -321,7 +315,7 @@ def run(a):
     import torch
 
     torch.set_num_threads(a.threads)
-    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "") + (f"_{a.variant}" if a.variant else "") + "_removed" * a.remove_command
+    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "") + (f"_{a.variant}" if a.variant else "") + "_lost" * a.lost
     name = f"{tag}__{a.gripper}__seed{a.seed}"
     out, ckpt = OUT / a.split / a.task / f"{name}.json", OUT / "ckpt" / a.task / f"{name}.pt"
     continuous = a.policy.startswith("a2a") and a.policy != "a2a_bce"
@@ -334,14 +328,14 @@ def run(a):
     if not modes:
         print("skip", out)
         return
-    data = dict(np.load(data_path(a.task, a.gripper, a.demos, a.variant)))
+    data = dict(np.load(data_path(a.task, a.gripper, a.demos, a.variant, a.lost)))
     if a.common:
         other = set(kept_demos(np.load(data_path(a.task, a.common, a.demos))))
         data = select_episodes(data, [i in other for i in kept_demos(data)])
     if a.max_demos:
         data = select_episodes(data, np.arange(len(data["ends"])) < a.max_demos)
-    if a.remove_command:
-        data = without_command(data)
+    if a.lost:
+        data["executed"] = data["action"]  # what the training can know about the last command, as in the image experiments
     spec = SPECS[a.task]
     if ckpt.exists() and not a.overwrite:
         policy = load_policy(a.policy, ckpt, data["objects"].shape[1], a.width, a.override or ())
@@ -377,6 +371,7 @@ def main():
         p.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
         p.add_argument("--demos", type=int, nargs=2, help="index range (default: the task's training demonstrations)")
         p.add_argument("--variant", help="name of a data set with additional episodes (demo_augment.py)")
+        p.add_argument("--lost", action="store_true", help="the version of the data with finger positions instead of gripper commands (collect_task.py)")
         if name == "collect":
             p.add_argument("--copies", type=int, default=0, help="new episodes per demonstration")
             p.add_argument("--move", action="store_true", help="new object positions and arm starts")
@@ -395,7 +390,6 @@ def main():
             p.add_argument("--episodes", type=int, default=100)
             p.add_argument("--max_demos", type=int, default=0)
             p.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
-            p.add_argument("--remove_command", action="store_true", help="Stack Cube: train on finger positions instead of the stored commands, as in the LIBERO files")
             p.add_argument("--execute", type=int, nargs="+", default=[H], help="how many of the 8 predicted actions to execute before predicting again")
             p.add_argument("--cut", action="store_true", help="also evaluate with chunks that end just before a predicted gripper switch")
             p.add_argument("--no_th", action="store_true", help="skip the evaluation with the 0.02 threshold")
@@ -404,7 +398,7 @@ def main():
     a = ap.parse_args()
     os.chdir(ROOT)
     if a.cmd == "collect":
-        collect(a.task, a.gripper, a.demos, a.variant, Augment(a.copies, a.move, a.arm_std, a.max_delay), a.jobs)
+        collect(a.task, a.gripper, a.demos, a.variant, Augment(a.copies, a.move, a.arm_std, a.max_delay), a.jobs, a.lost)
     else:
         run(a)
     sys.stdout.flush()
