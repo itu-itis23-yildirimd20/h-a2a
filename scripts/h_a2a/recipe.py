@@ -21,11 +21,14 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:  # for roboverse_learn: run_task.py works without PYTHONPATH and sets it only for the programs it starts
+    sys.path.append(str(ROOT))
 # where files are, what is printed, and the settings of another evaluation script: no influence on the weights
 IGNORED = ("checkpoint.", "logging.", "multi_run.", "eval_", "train_enable", "exp_name", "name", "dataset_config.zarr_path", "train_config.training_params.device")
 LABELS = "policy_config.gripper_labels"

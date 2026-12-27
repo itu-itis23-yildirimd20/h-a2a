@@ -1,7 +1,9 @@
 """A finished training counts as the planned one only with the same settings, the same data and the same open / closed labels."""
 
 import json
+import os
 import pathlib
+import subprocess
 import sys
 
 import dill
@@ -107,6 +109,17 @@ def test_trainings_from_before_the_label_setting(tmp_path):
         ckpt = finished(tmp_path / f"{name}.ckpt", data, command(data), change=[("gripper_labels", None)])
         found = recipe.differences(ckpt, recipe.planned(command(data), "h_a2a_v5"), data)
         assert found == [] if same else len(found) == 1 and 'learned with the rule "threshold", now "motion"' in found[0], found
+
+
+def test_the_check_runs_as_in_the_notebook(tmp_path):
+    """Without PYTHONPATH and from another folder. The comparison of the labels needs the package of the repository."""
+    data = make_data(tmp_path / "lost.zarr", positions())
+    ckpt = finished(tmp_path / "lost.ckpt", data, command(data), change=[("gripper_labels", None)])
+    (tmp_path / "plan.json").write_text(json.dumps(recipe.planned(command(data), "h_a2a_v5")))
+    code = "import json, sys; sys.path.insert(0, sys.argv[1]); import recipe; print(recipe.differences(sys.argv[2], json.load(open(sys.argv[3])), sys.argv[4]))"
+    call = [sys.executable, "-c", code, str(recipe.ROOT / "scripts/h_a2a"), str(ckpt), str(tmp_path / "plan.json"), str(data)]
+    done = subprocess.run(call, cwd=tmp_path, env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"}, capture_output=True, text=True)
+    assert done.returncode == 0 and 'learned with the rule "threshold", now "motion"' in done.stdout, done.stderr
 
 
 def test_card(tmp_path):
