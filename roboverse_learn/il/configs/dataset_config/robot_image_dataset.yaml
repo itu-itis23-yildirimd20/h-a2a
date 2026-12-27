@@ -7,3 +7,4 @@ seed: 42
 val_ratio: 0.02
 batch_size: ${train_config.dataloader.batch_size}   # must equal the loader's batch size
 max_train_episodes: null
+finger_targets: recorded   # what A2A learns for the fingers: as in the file, or "commands" = open / close read from the finger motion

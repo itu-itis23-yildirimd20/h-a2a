@@ -6,7 +6,8 @@ answered with many seeds before spending GPU time on images. Images remain the r
     python scripts/h_a2a/state_study.py collect --task bowl --gripper motion
     python scripts/h_a2a/state_study.py run --task bowl --gripper motion --policy a2a --seed 0 --split dev
 
-With --lost, both commands use the version of the data that stores finger positions instead of gripper commands (collect_task.py).
+With --lost, both commands use the version of the data that stores finger positions instead of gripper commands (collect_task.py). `run`
+with --commands then teaches the commands read from the finger motion to the whole policy (h_a2a_v5_commands of run_task.py).
 `run` trains, then evaluates on the 100 states of the split; policies that output continuous fingers are evaluated twice,
 as they are and with the 0.02 threshold (A2A-Th). The trained weights stay in eval_outputs/state_study/ckpt, so the same
 command with other --execute values only adds evaluations.
@@ -27,6 +28,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import numpy as np
 from demo_augment import Augment, episodes, finger_positions
 from task_sim import ROOT, SPECS, action_dict, fingers_open, load_traj, make_env, observe, state_file
+
+from roboverse_learn.il.policies.h_a2a.gripper_commands import with_commands
 
 OUT = ROOT / "eval_outputs" / "state_study"
 H, NOBS, T = 8, 8, 16
@@ -325,7 +328,7 @@ def run(a):
     import torch
 
     torch.set_num_threads(a.threads)
-    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "") + (f"_{a.variant}" if a.variant else "") + "_lost" * a.lost
+    tag = a.tag or a.policy + (f"_demos{a.demos[1] - a.demos[0]}" if a.demos else "") + (f"_common_{a.common}" if a.common else "") + (f"_{a.variant}" if a.variant else "") + "_lost" * a.lost + "_commands" * a.commands
     name = f"{tag}__{a.gripper}__seed{a.seed}"
     out, ckpt = OUT / a.split / a.task / f"{name}.json", OUT / "ckpt" / a.task / f"{name}.pt"
     continuous = a.policy.startswith("a2a") and a.policy != "a2a_bce"
@@ -344,7 +347,9 @@ def run(a):
         data = select_episodes(data, [i in other for i in kept_demos(data)])
     if a.max_demos:
         data = select_episodes(data, np.arange(len(data["ends"])) < a.max_demos)
-    if a.lost:
+    if a.commands:
+        data["action"] = with_commands(data["action"], data["ends"])
+    if a.lost or a.commands:
         data["executed"] = data["action"]  # what the training can know about the last command, as in the image experiments
     spec = SPECS[a.task]
     if ckpt.exists() and not a.overwrite:
@@ -400,6 +405,7 @@ def main():
             p.add_argument("--episodes", type=int, default=100)
             p.add_argument("--max_demos", type=int, default=0)
             p.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")
+            p.add_argument("--commands", action="store_true", help="the arm too learns the commands that the finger motion shows (h_a2a_v5_commands)")
             p.add_argument("--execute", type=int, nargs="+", default=[H], help="how many of the 8 predicted actions to execute before predicting again")
             p.add_argument("--cut", action="store_true", help="also evaluate with chunks that end just before a predicted gripper switch")
             p.add_argument("--no_th", action="store_true", help="skip the evaluations with the 0.02 threshold and with the motion rule")

@@ -1,7 +1,17 @@
 import numpy as np
 import pytest
 
-from roboverse_learn.il.policies.h_a2a.gripper_commands import SETTLE, MotionRule, command_targets, commands_from_motion, episode_commands, positions_as_targets, recover_commands
+from roboverse_learn.il.policies.h_a2a.gripper_commands import (
+    BOTH,
+    SETTLE,
+    MotionRule,
+    command_targets,
+    commands_from_motion,
+    episode_commands,
+    positions_as_targets,
+    recover_commands,
+    with_commands,
+)
 
 
 def demo(width, jitter=0.0, seed=0):
@@ -55,6 +65,62 @@ def test_a_grasp_that_springs_back_is_no_release_after_the_settling_time():
     b = recover_commands(f, "motion", settle=6)
     np.testing.assert_array_equal(np.flatnonzero(np.diff(b)) + 1, [3, 53])
     np.testing.assert_array_equal(command_targets(f, "motion", settle=6)[:, 0] == 0.0, b == 1)
+
+
+def pushed():
+    """
+    A demonstration of stack_cube_near (mm per finger). The hand comes down on the edge of the cube, which pushes the first finger to 33 mm; the
+    second one stays where it is. The command to close comes 12 steps later.
+    """
+    first = [40, 40, 40, 39.5, 37.8, 36.1, 34.4, 32.9, 33.8, *[40] * 10, 33.8, 22.2, 15.0, 14.8, 16.2, 17.6, 18.5, 19.1, 19.5, *[19.7] * 40]
+    second = [*[40] * 12, 39.9, 39.7, 39.6, 39.6, 39.7, 39.9, 40, 33.8, 22.2, 15.0, 14.8, 16.2, 17.6, 18.5, 19.1, 19.5, *[19.7] * 40]
+    return np.stack([first, second], axis=1) / 1000
+
+
+def test_a_finger_that_the_object_pushes_aside_is_no_close():
+    f, true = pushed(), np.r_[np.zeros(19), np.ones(49)].astype(int)
+    alone = recover_commands(f, "motion", settle=6)
+    np.testing.assert_array_equal(np.flatnonzero(np.diff(alone)) + 1, [7, 26])  # too early, and then a release while the cube is held
+    np.testing.assert_array_equal(recover_commands(f, "motion", settle=6, both=BOTH), true)
+    rule = MotionRule(both=BOTH)
+    assert [rule(x) for x in f] == true.tolist()
+
+
+def test_a_close_starts_with_the_first_finger_where_the_object_blocks_the_other():
+    """Finger positions of a demonstration of Stove + Pan (mm per finger): the handle of the pan holds the second finger for five steps."""
+    f = np.array([[40.0, 40.4], [39.9, 40.4], [40.0, 40.4], [39.5, 40.7], [37.3, 40.5], [33.8, 40.5], [30.1, 40.3], [26.3, 40.2], [24.8, 39.9], [20.9, 31.9],
+                  [14.3, 22.5], [11.0, 16.4], [11.8, 15.6], [12.2, 15.2], [12.5, 14.9]]) / 1000
+    rule = MotionRule(both=BOTH)
+    assert np.argmax([rule(x) for x in f]) == 9  # both fingers have moved
+    start = lambda b: int(np.flatnonzero(np.diff(b))[0]) + 1
+    assert start(recover_commands(f, "motion", settle=6, both=BOTH)) == 6
+    assert start(recover_commands(f, "motion", settle=6)) == 5  # without the condition, which counts from the widest opening
+
+
+def test_a_close_is_not_dated_back_beyond_a_rest():
+    """An object pushes one finger by 8 mm, the hand rests, then it closes: the close starts after the rest."""
+    a = np.r_[np.full(5, 40.0), np.linspace(40, 32, 5)[1:], np.full(10, 32.0), np.linspace(32, 12, 6)[1:], np.full(8, 12.0)]
+    b = np.r_[np.full(19, 40.0), np.linspace(40, 20, 6)[1:], np.full(8, 20.0)]
+    np.testing.assert_array_equal(np.flatnonzero(np.diff(recover_commands(np.stack([a, b], axis=1) / 1000, "motion", settle=6, both=BOTH))) + 1, [19])
+
+
+@pytest.mark.parametrize("width", [0.002, 0.012, 0.02, 0.026, 0.031])
+def test_a_grasp_moves_both_fingers(width):
+    """With both fingers on their way the additional condition changes nothing."""
+    f = np.stack([demo(width, jitter=0.0002, seed=s) for s in (0, 1)], axis=1)
+    np.testing.assert_array_equal(recover_commands(f, "motion", settle=6, both=BOTH), recover_commands(f, "motion", settle=6))
+
+
+def test_commands_take_the_place_of_finger_positions_only():
+    f, n = pushed().astype(np.float32), len(pushed())
+    arm = np.random.default_rng(0).normal(size=(2 * n, 7)).astype(np.float32)
+    action, ends = np.concatenate([np.r_[f, f], arm], axis=1), np.array([n, 2 * n])
+    before = action.copy()
+    out = with_commands(action, ends)
+    np.testing.assert_array_equal(out[:, 2:], arm)
+    np.testing.assert_array_equal(out[:, :2], np.tile(np.r_[np.full(19, 0.04), np.zeros(49)].astype(np.float32)[:, None], (2, 2)))
+    np.testing.assert_array_equal(action, before)
+    np.testing.assert_array_equal(with_commands(out, ends), out)  # a file with commands stays as it is
 
 
 def test_the_rule_gives_the_same_answer_while_a_policy_runs():

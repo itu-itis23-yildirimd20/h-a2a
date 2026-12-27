@@ -46,7 +46,7 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - `tee logs/x.log` needs `logs/` to exist first: `mkdir -p logs && ...`.
 - Speed: ~1.07 s per optimizer step (8 × 4), ~72 min per Bowl run; one 300-step evaluation episode ~50 s (not yet
   profiled). Batch 32 at once needs ~11.5 GB and spills to shared memory (5–6× slower).
-- Tests: `python -m pytest tests -q` → 167 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
+- Tests: `python -m pytest tests -q` → 212 passed. pyproject's testpaths point to metasim/test; always pass `tests`.
 - Git: `.gitattributes` forces LF; 94 upstream files under `roboverse_pack/tasks/` are CRLF in the index, leave them.
   Defne runs git from Git Bash on Windows; from WSL run `git config core.filemode false` first. Push credentials live
   on the Windows side. Data, checkpoints and logs are git-ignored (`roboverse_demo/`, `data_policy/`, `il_outputs/`,
@@ -54,7 +54,7 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - Never edit training code (policy, runner, configs) while a training queue runs: queued runs import the code on disk
   when they start. Add new files instead.
 
-## State on 2026-12-26 (read before anything below)
+## State on 2026-12-27 (read before anything below)
 
 - The LIBERO files store measured finger positions as finger targets, so the open / close command is lost (README, "Read this
   first"). First-stage Bowl results were trained on these targets. Do not explain the Bowl gap by the continuity prior
@@ -68,6 +68,11 @@ H-A2A = A2A's flow for the 7 arm joints only (condition [c, b_{t-1}]) + an event
 - The v5 network learns the commands that the finger motion shows (`gripper_labels: motion`). Until 2026-12-26 it learned the 0.02 m rule, as
   A2A-Th. Where the commands are right both give the same labels; trainings on data without commands must not be mixed. `recipe.py` checks
   this: `run_task.py` never uses a finished training whose settings, data or labels are not those of the planned one.
+- **H-A2A on data without commands is `h_a2a_v5_commands`** (`dataset_config.finger_targets=commands`): the commands read from the finger motion
+  teach the whole policy, because an arm that learns finger positions steers worse (README, "Without the commands the arm suffers too").
+  `h_a2a_v5` on the same data holds A2A and A2A-Th, which know nothing of commands. On data with commands H-A2A is `h_a2a_v5_full`.
+- The motion rule exists in two forms: both fingers must move (`BOTH` and `dated_back`, only for `h_a2a_v5_commands`), or their mean (labels of `h_a2a_v5`, A2A-M,
+  the replays with `--gripper motion`). Finished trainings and data depend on the second form, so do not change it.
 - Main training: results only in `<folder>/main_training`, one person per task and Drive. Earlier trainings come in through `--reuse`, never by hand.
 - `--lost` takes the gripper commands away (finger positions as in the LIBERO files; images, joints and arm targets stay the same). Bowl's
   version without commands is RoboVerse's own file (`--gripper recorded`). `stack_cube_near`: Stack Cube with a start area of 5 x 5 cm per cube.

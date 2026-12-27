@@ -7,13 +7,18 @@ results folder (Google Drive), and a restarted session continues where the last 
     python scripts/h_a2a/run_task.py --task stack_cube --methods a2a h_a2a_v3 --seeds 0 --split dev --store /content/drive/MyDrive/h-a2a
 
 The first form runs the report's experiments on one task (PLANS below), the second some of its methods and seeds, the third any
-other combination.
+other combination. Trainings and rollouts that the folder holds already are not repeated.
 
 Per run: 30 epochs (90 where the plan says so) x 250 optimizer steps of batch 32, final epoch, no checkpoint selection, then
 the 100 test states. One training can hold several policies (EVALUATIONS below): A2A checkpoints are evaluated as they are, with
 thresholded fingers ("<method>_th") and with fingers that follow the motion rule ("<method>_motion"); H-A2A v5 checkpoints with each gripper
 network ("h_a2a_v5_full", the method, and its ablations "h_a2a_v5_scene" and "h_a2a_v5_path") and as the A2A they contain
 ("h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion").
+
+Where a file holds finger positions instead of gripper commands, H-A2A is the training "h_a2a_v5_commands": the commands that the finger
+motion shows take the place of the finger positions, for the arm network as well as for the gripper network. "h_a2a_v5" on the same file is
+trained on it as it is. It holds A2A and A2A-Th, which know nothing of commands, and as "_full" the version in which only the gripper
+network learns them.
 
     <store>/data/<task>_<gripper>.zarr.tar        training data, collected once
     <store>/runs/<data>/<method>/seed<k>/         slim checkpoint (EMA weights only), training log, card.json: code version, data, settings, GPU
@@ -59,20 +64,26 @@ HERE = pathlib.Path(__file__).resolve().parent
 EPOCHS = 30
 POLL = 20  # seconds between two looks at a running training
 
+# H-A2A where the file holds finger positions: the commands read from the finger motion teach the whole policy, A2A's finger targets included.
+# With h_a2a_v5 on the same file only the gripper network learns them, and its A2A is the released one. A file with commands needs only h_a2a_v5.
+COMMANDS = "h_a2a_v5_commands"
+VARIANTS = {COMMANDS: ("h_a2a_v5", ["dataset_config.finger_targets=commands"])}  # name of the results -> (configs/policy_config, options)
+
 # The experiments of the report. Every task runs with right gripper commands, and again on the same demonstrations without them, where the
 # finger targets are finger positions. On Bowl these are the two versions of the data that both train on the demonstrations that reach the goal
 # either way; on the other tasks the robot executes the right commands in both. Stove + Pan has fingers that do not let the pan turn, Stack
 # Cube a smaller start area (task_sim.py). A2A itself is not in the list because every v5 checkpoint contains it.
-METHODS = ["h_a2a_v5", "h_a2a_v2b"]
-NEW = {"methods": ["h_a2a_v5"]}
-WITH_FIRST = {"methods": ["h_a2a_v5", "h_a2a_v2b"], "only_reuse": ["h_a2a_v2b"]}  # the first H-A2A (v2b) has its trainings, no new ones are made
-CHECK = {**NEW, "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
+METHODS = ["h_a2a_v5", "h_a2a_v2b"]  # of --task; a plan names its own
+FIRST = "h_a2a_v2b"  # the first H-A2A has its trainings, no new ones are made
+RIGHT, LOST = {"methods": ["h_a2a_v5"]}, {"methods": ["h_a2a_v5", COMMANDS]}
+RIGHT_FIRST, LOST_FIRST = ({"methods": [*x["methods"], FIRST], "only_reuse": [FIRST]} for x in (RIGHT, LOST))
+CHECK = {**RIGHT, "seeds": [0], "policies": ["_full", "_flow", "_flow_th", "_flow_motion"]}
 PLANS = {
-    "bowl": [{"task": "bowl", "common": "recorded", **WITH_FIRST}, {"task": "bowl", "gripper": "recorded", "common": "motion", **WITH_FIRST}],
-    "stove_pan": [{"task": "stove_pan_firm", **WITH_FIRST}, {"task": "stove_pan_firm", "lost": True, **NEW}],
-    "stack_cube": [{"task": "stack_cube_near", **NEW}, {"task": "stack_cube_near", "lost": True, **NEW}],
+    "bowl": [{"task": "bowl", "common": "recorded", **RIGHT_FIRST}, {"task": "bowl", "gripper": "recorded", "common": "motion", **LOST_FIRST}],
+    "stove_pan": [{"task": "stove_pan_firm", **RIGHT_FIRST}, {"task": "stove_pan_firm", "lost": True, **LOST}],
+    "stack_cube": [{"task": "stack_cube_near", **RIGHT}, {"task": "stack_cube_near", "lost": True, **LOST}],
     # Stack Cube with its cubes anywhere on the table: no method finds them there, even with six times the data and a longer training
-    "stack_cube_wide": [{"task": "stack_cube_300", "epochs": 90, **NEW}],
+    "stack_cube_wide": [{"task": "stack_cube_300", "epochs": 90, **RIGHT}],
     # one training without gripper commands on each task that has no such result with cameras yet, to see whether H-A2A is ahead there too.
     # Stack Cube first: whether the arm finds the cubes in the smaller area is the bigger open question. Bowl has its result.
     "lost_commands": [
@@ -83,7 +94,7 @@ PLANS = {
 # trained method -> what is evaluated from its checkpoint: (suffix of the result folder, options of evaluate_task.py)
 A2A_EVALUATIONS = [("", []), ("_th", ["--gripper_threshold"]), ("_motion", ["--gripper_motion"])]
 V5_EVALUATIONS = [(f"_{x}", ["--gripper_output", x]) for x in ("full", "scene", "path")] + [(f"_flow{suffix}", ["--gripper_output", "flow", *rule]) for suffix, rule in A2A_EVALUATIONS]
-EVALUATIONS = {"a2a": A2A_EVALUATIONS, "a2a_os": A2A_EVALUATIONS, "a2a_noise": A2A_EVALUATIONS, "h_a2a_v5": V5_EVALUATIONS}
+EVALUATIONS = {"a2a": A2A_EVALUATIONS, "a2a_os": A2A_EVALUATIONS, "a2a_noise": A2A_EVALUATIONS, "h_a2a_v5": V5_EVALUATIONS, COMMANDS: V5_EVALUATIONS[:4]}
 
 
 def rollouts(method, args) -> list[tuple[str, list[str], str | None]]:
@@ -250,13 +261,17 @@ def slim_checkpoint(src: pathlib.Path, dst: pathlib.Path):
     torch.save(payload, open(dst, "wb"), pickle_module=dill)
 
 
-def train_command(task, zarr, seed, epochs, out, args, extra=()):
+def config_of(method) -> str:
+    return VARIANTS.get(method, (method, []))[0]
+
+
+def train_command(task, method, zarr, seed, epochs, out, args, extra=()):
     return [
         sys.executable, "roboverse_learn/il/train.py", "--config-name=default_runner.yaml", f"train_config={args.train_config}",
         f"task_name={SPECS[task].task}", f"dataset_config.zarr_path={zarr}", f"train_config.training_params.seed={seed}",
         f"train_config.training_params.num_epochs={epochs}", f"train_config.training_params.device={args.device}",
         "logging.mode=disabled", f"hydra.run.dir={out}", f"checkpoint.save_root_dir={out}", "train_enable=True", "eval_enable=False",
-        *args.override, *extra,
+        *VARIANTS.get(method, (method, []))[1], *args.override, *extra,
     ]
 
 
@@ -312,8 +327,8 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path | None:
     local, kept = ROOT / "il_outputs" / "multi" / rel / "slim.ckpt", store / rel / "slim.ckpt"
     out = local.parent
     out.mkdir(parents=True, exist_ok=True)
-    command, found = train_command(task, zarr, seed, args.epochs, out, args), out / "found.ckpt"
-    now = recipe.planned(command, method)
+    command, found = train_command(task, method, zarr, seed, args.epochs, out, args), out / "found.ckpt"
+    now = recipe.planned(command, config_of(method))
     if kept.exists():
         os.replace(local, found) if local.exists() else store_copy(kept, found)
         if why := recipe.differences(found, now, zarr):
@@ -333,7 +348,7 @@ def train(task, method, seed, zarr, store, args) -> pathlib.Path | None:
     print(f"== train {args.data} {method} seed {seed} ({time.strftime('%H:%M')}), log: {log}", flush=True)
     steps = out / "logs.json.txt"
     steps.unlink(missing_ok=True)  # of a training that was cut off
-    sh(command, log, {"policy_name": method}, watch=Progress(steps, args.epochs))
+    sh(command, log, {"policy_name": config_of(method)}, watch=Progress(steps, args.epochs))
     full = out / "checkpoints" / f"{args.epochs}.ckpt"
     slim_checkpoint(full, local)
     full.unlink()
@@ -358,7 +373,7 @@ def preflight(task, methods, zarr, args):
     for method in methods:
         log = tmp / f"{method}.log"
         short = [f"train_config.training_params.max_train_steps={60 * args.micro}", "train_config.training_params.max_val_steps=2"]
-        sh(train_command(task, zarr, 0, 1, tmp / method, args, short), log, {"policy_name": method})
+        sh(train_command(task, method, zarr, 0, 1, tmp / method, args, short), log, {"policy_name": config_of(method)})
         per_step = seconds_per_step(log) * args.micro
         hours = per_step * 250 * args.epochs / 3600
         print(f"== preflight {method}: {per_step:.2f} s per step, about {hours:.1f} h per training, {hours * len(args.seeds):.1f} h for {len(args.seeds)} seeds", flush=True)
@@ -449,7 +464,9 @@ def runs(args) -> list[argparse.Namespace]:
     out = [argparse.Namespace(**{**vars(args), **part}) for part in parts]
     for a in out:
         a.data = data_name(a.task, a.gripper, a.common, a.moved, a.lost) + (f"_{a.epochs}ep" if a.epochs != EPOCHS else "")
-        a.methods, a.seeds = ([x for x in asked if x in planned] for asked, planned in ((args.methods, a.methods), (args.seeds, a.seeds)))
+        planned = a.methods or METHODS
+        a.methods = [x for x in args.methods or planned if x in planned]
+        a.seeds = [x for x in args.seeds if x in a.seeds]
         a.policies = getattr(a, "policies", None)  # None: all that the training holds
         a.only_reuse = getattr(a, "only_reuse", [])
     return out
@@ -482,7 +499,7 @@ def main():
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument("--task", choices=list(SPECS))
     what.add_argument("--plan", choices=list(PLANS), help="the experiments of the report on this task, instead of --task, --gripper, --common and --epochs")
-    ap.add_argument("--methods", nargs="+", default=METHODS, help="names of configs/policy_config, for every part of a plan")
+    ap.add_argument("--methods", nargs="+", help=f"names of configs/policy_config or {COMMANDS} (default: all of a plan, {' '.join(METHODS)} without one)")
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     ap.add_argument("--gripper", choices=["recorded", "threshold", "motion"], default="motion")
     ap.add_argument("--common", choices=["recorded", "threshold", "motion"], help="train only on demonstrations that this other version of the commands also kept")

@@ -31,8 +31,8 @@ if str(ROOT) not in sys.path:  # for roboverse_learn: run_task.py works without 
     sys.path.append(str(ROOT))
 # where files are, what is printed, and the settings of another evaluation script: no influence on the weights
 IGNORED = ("checkpoint.", "logging.", "multi_run.", "eval_", "train_enable", "exp_name", "name", "dataset_config.zarr_path", "train_config.training_params.device")
-LABELS = "policy_config.gripper_labels"
-BEFORE = {LABELS: "threshold"}  # what the code did before the setting existed
+LABELS, TARGETS = "policy_config.gripper_labels", "dataset_config.finger_targets"
+BEFORE = {LABELS: "threshold", TARGETS: "recorded"}  # what the code did before the setting existed
 TOLERANCE = 1e-4  # metres or radians: far above rounding, far below the change of the mean by one other demonstration
 
 
@@ -74,6 +74,13 @@ def read(zarr_path) -> dict[str, np.ndarray]:
     return {"action": root["data/action"][:], "state": root["data/state"][:], "ends": root["meta/episode_ends"][:]}
 
 
+def learned(data: dict, now: dict) -> np.ndarray:
+    """(N, 9) targets that A2A learns: those of the file, or with commands in the place of its finger positions."""
+    from roboverse_learn.il.policies.h_a2a.gripper_commands import with_commands
+
+    return with_commands(data["action"], data["ends"]) if now.get(TARGETS) == "commands" else data["action"]
+
+
 def labels_that_differ(data: dict) -> int:
     """Steps at which the 0.02 m rule and the motion rule disagree."""
     from roboverse_learn.il.policies.h_a2a.gripper_commands import episode_commands
@@ -100,7 +107,7 @@ def differences(ckpt: pathlib.Path, now: dict, zarr_path) -> list[str]:
         else:
             out.append(f"{k} was {a}, now {b}")
     for name, key in (("targets", "action"), ("joints", "agent_pos")):
-        x = data["action" if key == "action" else "state"].astype(np.float64)
+        x = (learned(data, now) if key == "action" else data["state"]).astype(np.float64)
         for stat, value in (("mean", x.mean(0)), ("std", x.std(0, ddof=1)), ("min", x.min(0)), ("max", x.max(0))):
             d = float(np.abs(weights[f"normalizer.params_dict.{key}.input_stats.{stat}"].numpy() - value).max())
             if d > TOLERANCE:

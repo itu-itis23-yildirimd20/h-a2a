@@ -3,18 +3,22 @@ Tables for the report from the results folder that run_task.py fills (one folder
 
     python scripts/h_a2a/analyze_tasks.py --store <folder> [<folder> ...] --out docs/h_a2a/three_tasks
 
-Per task and method: success per seed, mean and standard deviation over seeds, a 95% interval, failure types, gripper switches
-and policy time, then the success of the hand and of the arm by themselves (hand_or_arm.py) where run_task.py --alone measured them. Comparisons with A2A and A2A-Th, trained alone or as part of H-A2A v5: difference, its 95% interval, and a test on the
-per-seed success rates, an exact permutation test for separate trainings and an exact sign-flip test for policies that come from the
-same checkpoints. With five seeds the smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
+First the tables of the report: A2A, A2A-Th and H-A2A on every task, with and without gripper commands, and what each part of H-A2A adds
+where the commands are lost. The names in the results folders do not say which policy that is: on data without commands H-A2A is the training
+"h_a2a_v5_commands", on data with commands "h_a2a_v5" (run_task.py). Only this script makes that choice, in ours().
+
+Then per task and method: success per seed, mean and standard deviation over seeds, a 95% interval, failure types, gripper switches
+and policy time, and the success of the hand and of the arm by themselves (hand_or_arm.py) where run_task.py --alone measured them. Comparisons
+with A2A and A2A-Th, trained alone or as part of H-A2A v5: difference, its 95% interval, and a test on the per-seed success rates, an exact
+permutation test for separate trainings and an exact sign-flip test for policies that come from the same checkpoints. With five seeds the
+smallest possible two-sided p is 2/252 = 0.008 (permutation) and 2/32 = 0.063 (sign flip).
 
 With one training per method (run_task.py --plan lost_commands) there are no seeds to compare. --by_start then compares H-A2A with the other
-policies of the same checkpoint start by start, with an exact McNemar test. That says how sure the difference is for these trainings, not
-for new ones.
+policies start by start, with an exact McNemar test. That says how sure the difference is for these trainings, not for new ones.
 
     python scripts/h_a2a/analyze_tasks.py --store <folder> --split dev --by_start
 
-The first table lists the trainings behind the numbers, from the card.json that run_task.py writes for each. It says so if the trainings of
+The table of the trainings behind the numbers comes from the card.json that run_task.py writes for each. It says so if the trainings of
 one row differ in anything but their seed, or if the two data versions of a task do not hold the same demonstrations.
 
 The intervals are bootstraps over seeds and over start states. Every run starts from the same states, so one draw of states is used
@@ -36,8 +40,25 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from aggregate_eval import permutation_test
+from recipe import BEFORE
 
 KEY = "success_release_aware"
+COMMANDS = "h_a2a_v5_commands"
+
+
+def lost(data: str) -> bool:
+    """Whether a data version holds finger positions in the place of the gripper commands."""
+    return "_lost" in data or "_recorded" in data
+
+
+def ours(data: str) -> str:
+    """The training that is H-A2A on this data version."""
+    return COMMANDS if lost(data) else "h_a2a_v5"
+
+
+def with_commands(data: str) -> str:
+    """The version of the same demonstrations that holds gripper commands."""
+    return data.replace("_recorded_common_motionlabels", "_motion_common").replace("_recorded_common", "_motion_common").replace("_lost", "")
 
 
 def load(stores, split):
@@ -67,13 +88,13 @@ def trainings(stores) -> str:
             wrong.append(f"{data}: not all trainings used the same data")
         for method, by_seed in methods.items():
             c = [by_seed[s] for s in sorted(by_seed)]
-            if len({json.dumps({k: v for k, v in x["settings"].items() if k != "train_config.training_params.seed"}, sort_keys=True) for x in c}) > 1:
+            if len({json.dumps(BEFORE | x["settings"] | {"train_config.training_params.seed": None}, sort_keys=True) for x in c}) > 1:
                 wrong.append(f"{data} {method}: the trainings have different settings")
             texts = (", ".join(sorted({x[k] for x in c})) for k in ("code", "gpu"))
             out.append(f"| {data} | {c[0]['episodes']} | {method} | {' '.join(map(str, sorted(by_seed)))} | {sum(bool(x['used_again_from']) for x in c)} | {' | '.join(texts)} |")
-        for other in (data + "_lost", data.replace("_motion_common", "_recorded_common")):
-            if other != data and other in cards and len({str(next(iter(next(iter(cards[d].values())).values()))["demonstrations"]) for d in (data, other)}) > 1:
-                wrong.append(f"{data} and {other}: not the same demonstrations")
+        other = with_commands(data)
+        if other != data and other in cards and len({str(next(iter(next(iter(cards[d].values())).values()))["demonstrations"]) for d in (data, other)}) > 1:
+            wrong.append(f"{other} and {data}: not the same demonstrations")
     return "\n".join([*out, "", *([f"!! {w}" for w in wrong] or ["Within every row only the seed differs, and both data versions of a task hold the same demonstrations."]), "", ""])
 
 
@@ -128,29 +149,62 @@ def mcnemar(ours, theirs):
 
 
 def by_start(data, hand) -> str:
-    """The policies of every v5 training next to each other: the whole task and, where it was measured, the hand alone."""
-    names = {"_flow": "A2A", "_flow_th": "A2A-Th", "_flow_motion": "A2A-M", "_full": "H-A2A"}
+    """H-A2A next to the other policies, start by start: the whole task and, where it was measured, the hand alone."""
     out = []
     for title, results in (("The whole task", data), ("The hand alone (the arm follows a path that is known to work)", hand)):
         lines = []
         for task, runs in results.items():
-            solved = {s: {(seed, r["episode"]): bool(r[KEY]) for seed, rows in runs.get(f"h_a2a_v5{s}", {}).items() for r in rows} for s in names}
-            if not solved["_full"]:
+            hand_only = lost(task) and ours(task) + "_full" not in runs  # as in the test of 2026-12-27
+            names = {"A2A": "h_a2a_v5_flow", "A2A-Th": "h_a2a_v5_flow_th", "A2A-M": "h_a2a_v5_flow_motion", "H-A2A": "h_a2a_v5_full" if hand_only else ours(task) + "_full"}
+            solved = {k: {(seed, r["episode"]): bool(r[KEY]) for seed, rows in runs.get(m, {}).items() for r in rows} for k, m in names.items()}
+            if not solved["H-A2A"]:
                 continue
             line = f"  {task:40s}" + "".join(f"{np.mean(list(x.values())):9.2f}" if x else f"{'':9s}" for x in solved.values())
-            for rival in ("_flow", "_flow_th"):
-                same = sorted(solved["_full"].keys() & solved[rival].keys())
+            for rival in ("A2A", "A2A-Th"):
+                same = sorted(solved["H-A2A"].keys() & solved[rival].keys())
                 if same:
-                    won, lost, p = mcnemar(*([x[k] for k in same] for x in (solved["_full"], solved[rival])))
-                    line += f"{f'+{won} -{lost}, p ' + ('< 0.001' if p < 0.001 else f'= {p:.3f}'):>24s}"
-            lines.append(line)
+                    won, less, p = mcnemar(*([x[k] for k in same] for x in (solved["H-A2A"], solved[rival])))
+                    line += f"{f'+{won} -{less}, p ' + ('< 0.001' if p < 0.001 else f'= {p:.3f}'):>24s}"
+            lines.append(line + "   (H-A2A: only the hand learned the commands)" * hand_only)
         if lines:
-            out += [title, f"  {'':40s}" + "".join(f"{n:>9s}" for n in names.values()) + f"{'H-A2A against A2A':>24s}{'against A2A-Th':>24s}", *lines, ""]
+            out += [title, f"  {'':40s}" + "".join(f"{n:>9s}" for n in ("A2A", "A2A-Th", "A2A-M", "H-A2A")) + f"{'H-A2A against A2A':>24s}{'against A2A-Th':>24s}", *lines, ""]
     return "\n".join([*out, "+a -b: starts that only H-A2A solves, and that only the other one solves. p: exact McNemar test."])
 
 
+def spread(by_seed) -> str:
+    """Mean and standard deviation of the success over the trainings, in percent, and how many there are."""
+    rate = [100 * x for x in outcomes(by_seed).mean(1)] if by_seed else []
+    return f"{np.mean(rate):.1f}" + (f" ± {np.std(rate, ddof=1):.1f}" if len(rate) > 1 else "") + f" ({len(rate)})" if rate else ""
+
+
+def summary(data) -> str:
+    """The tables of the report. Every policy under the name that the report gives it."""
+    order = sorted(data, key=lambda d: (with_commands(d), lost(d)))
+    against = ("A2A", "A2A-Th")
+    out = ["# Success on the whole task in %, mean ± standard deviation over the trainings (number of trainings)", ""]
+    out += ["| Task | Gripper commands | A2A | A2A-Th | H-A2A | " + " | ".join(f"H-A2A − {x}" for x in against) + " |", "|---|---|---|---|---|---|---|"]
+    for d in order:
+        runs = {"A2A": data[d].get("h_a2a_v5_flow"), "A2A-Th": data[d].get("h_a2a_v5_flow_th"), "H-A2A": data[d].get(ours(d) + "_full")}
+        gain = []
+        for x in against:
+            names = {"A2A": "h_a2a_v5_flow", "A2A-Th": "h_a2a_v5_flow_th"}
+            c = compare(data[d], names[x], ours(d) + "_full") if runs[x] and runs["H-A2A"] else None
+            gain.append(f"{100 * c[0]:+.1f} [{100 * c[1][0]:+.0f}, {100 * c[1][1]:+.0f}], p = {c[2]:.3f}" if c else "")
+        out.append(f"| {d} | {'lost' if lost(d) else 'right'} | " + " | ".join(spread(x) for x in runs.values()) + " | " + " | ".join(gain) + " |")
+    parts_of = {"A2A": "h_a2a_v5_flow", "commands read from A2A's output": "h_a2a_v5_flow_motion", "only the hand learns them": "h_a2a_v5_full",
+                "only A2A learns them": COMMANDS + "_flow", "both: H-A2A": COMMANDS + "_full", "hand without A2A's fingers": COMMANDS + "_scene", "hand sees only the arm path": COMMANDS + "_path"}
+    rows = [d for d in order if lost(d) and any(m in data[d] for m in parts_of.values())]
+    if rows:
+        out += ["", "# Lost commands: what each part adds, in %", "", "| Task | " + " | ".join(parts_of) + " |", "|---" * (len(parts_of) + 1) + "|"]
+        out += [f"| {d} | " + " | ".join(spread(data[d].get(m)) for m in parts_of.values()) + " |" for d in rows]
+    return "\n".join([*out, "", ""])
+
+
 def references(runs):
-    """A2A, A2A-Th and A2A-M, from their own training or from a v5 checkpoint."""
+    """
+    A2A, A2A-Th and A2A-M, from their own training or from a v5 checkpoint, and H-A2A without its gripper network (h_a2a_v5_commands_flow:
+    A2A that learned the commands).
+    """
     return [m for m in runs if m in ("a2a", "a2a_th", "a2a_motion") or m.endswith(("_flow", "_flow_th", "_flow_motion"))]
 
 
@@ -195,10 +249,11 @@ def report(data) -> str:
         out.append("")
     lines = []
     for name in data:
-        fixed = name.replace("_recorded_common_motionlabels", "_motion_common").replace("_recorded_common", "_motion_common").replace("_lost", "")
+        fixed = with_commands(name)
         if fixed != name and fixed in data:
             for m in data[name]:
-                c = compare({"before": data[name][m], "after": data[fixed].get(m, {})}, "before", "after")
+                same = m if m in data[fixed] else m.replace(COMMANDS, "h_a2a_v5")  # a file with commands needs no training that recovers them
+                c = compare({"before": data[name][m], "after": data[fixed].get(same, {})}, "before", "after")
                 if c:
                     lines.append(f"| {fixed.removesuffix('_motion_common')} | {m} | {c[0]:+.3f} | {c[1][0]:+.2f} to {c[1][1]:+.2f} | {c[2]:.3f} | {c[3]} |")
     if lines:
@@ -217,7 +272,7 @@ def main():
     if args.by_start:
         print(by_start(data, hand))
         return
-    text = trainings(args.store) + report(data)
+    text = summary(data) + trainings(args.store) + "# Details\n\n" + report(data)
     if hand or arm:
         text += "\n" + parts(data, hand, arm) + "\n# The hand alone\n\n" + report(hand)
     print(text)

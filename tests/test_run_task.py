@@ -47,7 +47,7 @@ def queue(tmp_path, monkeypatch):
 
     def asked_for(cmd, method):
         option = {k: next(x for x in cmd if f"{k}=" in str(x)).split("=")[1] for k in ("zarr_path", "num_epochs", "seed")}
-        return pathlib.Path(option["zarr_path"]).stem, option["num_epochs"], method, option["seed"]
+        return pathlib.Path(option["zarr_path"]).stem, option["num_epochs"], method + "_commands" * ("dataset_config.finger_targets=commands" in cmd), option["seed"]
 
     def fake_sh(cmd, log=None, env=None, watch=None):
         if "--ckpt" in cmd:  # a rollout of the quick check before the training
@@ -105,6 +105,18 @@ def test_one_training_of_v5_is_evaluated_as_five_policies(queue):
     assert len({ckpt for _, _, ckpt in evaluated[:6]}) == 1
 
 
+def test_the_version_that_learns_commands_has_its_own_training(queue):
+    """Same network, other targets: its checkpoint may never be taken for the one that learned the file as it is, or the other way round."""
+    go, trained, evaluated, store = queue
+    go("--plan", "stack_cube", "--seeds", "0", "--methods", "h_a2a_v5_commands")
+    assert trained == [("stack_cube_near_motion_lost", "30", "h_a2a_v5_commands", "0")]
+    assert [e for _, e, _ in evaluated] == [f"h_a2a_v5_commands_{x} --gripper_output {x}" for x in ("full", "scene", "path", "flow")]
+    go("--plan", "stack_cube", "--seeds", "0")
+    assert trained[1:] == [("stack_cube_near_motion", "30", "h_a2a_v5", "0"), ("stack_cube_near_motion_lost", "30", "h_a2a_v5", "0")]
+    assert all(("h_a2a_v5_commands_" in policy) == ("h_a2a_v5_commands" in ckpt) for _, policy, ckpt in evaluated)
+    assert {p.name for p in (store / "runs/stack_cube_near_lost").iterdir()} == {"h_a2a_v5", "h_a2a_v5_commands"}
+
+
 @pytest.mark.parametrize("task, arm", [("bowl", ["h_a2a_v5_flow"]), ("stove_pan_firm", [])])  # Stove + Pan has two grasps
 def test_hand_and_arm_by_themselves(queue, task, arm):
     go, trained, evaluated, _ = queue
@@ -114,20 +126,37 @@ def test_hand_and_arm_by_themselves(queue, task, arm):
     assert tried["arm"] == arm and len(trained) == 2 and len(evaluated) == 7 + 5 + len(arm)
 
 
+def part(right, lost, seed):
+    """The trainings of one seed: with right commands, and without them as they are and with the commands that the finger motion shows."""
+    return [(right, "30", "h_a2a_v5", seed), (lost, "30", "h_a2a_v5", seed), (lost, "30", "h_a2a_v5_commands", seed)]
+
+
 def test_plans_run_every_part_seed_by_seed(queue):
     """The first H-A2A (v2b) is part of two plans, but only with trainings that exist already."""
     go, trained, evaluated, store = queue
     go("--plan", "bowl", "--seeds", "0", "1")
     right, lost = "h_a2a_bowl_motion_common_recorded", "h_a2a_bowl_recorded_common_motion"
-    assert trained == [(d, "30", "h_a2a_v5", s) for s in "01" for d in (right, lost)] and len(evaluated) == 2 * 2 * 6
+    assert trained == [t for s in "01" for t in part(right, lost, s)] and len(evaluated) == 2 * (6 + 6 + 4)
     trained.clear()
     go("--plan", "stove_pan", "--seeds", "0")
     go("--plan", "stack_cube_wide", "--seeds", "0")
-    assert trained == [(d, e, "h_a2a_v5", "0") for d, e in (("stove_pan_firm_motion", "30"), ("stove_pan_firm_motion_lost", "30"), ("stack_cube_300_motion", "90"))]
+    assert trained == [*part("stove_pan_firm_motion", "stove_pan_firm_motion_lost", "0"), ("stack_cube_300_motion", "90", "h_a2a_v5", "0")]
     assert {p.name for p in (store / "runs").iterdir()} == {"bowl_motion_common", "bowl_recorded_common", "stove_pan_firm", "stove_pan_firm_lost", "stack_cube_300_90ep"}
     trained.clear()
     go("--plan", "stack_cube")
-    assert trained == [(d, "30", "h_a2a_v5", s) for s in "01234" for d in ("stack_cube_near_motion", "stack_cube_near_motion_lost")]
+    assert trained == [t for s in "01234" for t in part("stack_cube_near_motion", "stack_cube_near_motion_lost", s)]
+
+
+@pytest.mark.parametrize("task, right, lost", [("stove_pan", "stove_pan_firm_motion", "stove_pan_firm_motion_lost"), ("stack_cube", "stack_cube_near_motion", "stack_cube_near_motion_lost")])
+def test_a_plan_that_started_without_the_new_version_only_gets_what_is_missing(queue, task, right, lost):
+    """The main training began with h_a2a_v5 alone. The later plan adds one training per seed, whether the first plan was finished or cut off."""
+    go, trained, evaluated, _ = queue
+    go("--plan", task, "--methods", "h_a2a_v5", "--seeds", "0", "1", "2")
+    before, tried = list(trained), len(evaluated)
+    go("--plan", task)
+    assert before == [t for s in "012" for t in part(right, lost, s)[:2]] and tried == 3 * 2 * 6
+    new = [(lost, "30", "h_a2a_v5_commands", s) for s in "012"] + [t for s in "34" for t in part(right, lost, s)]
+    assert trained[len(before) :] == new
 
 
 def test_earlier_trainings_are_used_again_if_they_are_the_same(queue, tmp_path, capsys):
@@ -147,8 +176,7 @@ def test_earlier_trainings_are_used_again_if_they_are_the_same(queue, tmp_path, 
     changed.write_text("other settings")
     trained.clear(), evaluated.clear(), capsys.readouterr()
     go("--plan", "stove_pan", "--reuse", str(old), "--seeds", "0", "1", "2")
-    right, lost = "stove_pan_firm_motion", "stove_pan_firm_motion_lost"
-    assert trained == [(lost, "30", "h_a2a_v5", "0"), (right, "30", "h_a2a_v5", "1"), (lost, "30", "h_a2a_v5", "1"), (right, "30", "h_a2a_v5", "2"), (lost, "30", "h_a2a_v5", "2")]
+    assert trained == [t for s in "012" for t in part("stove_pan_firm_motion", "stove_pan_firm_motion_lost", s)][1:]
     said = capsys.readouterr().out
     assert "h_a2a_v5 seed 1: the training in" in said and "was other settings, now" in said and "h_a2a_v2b seed 2: no earlier training, left out" in said
     assert {m for d, m, c in evaluated if "'2'" in c} == {m for d, m, c in evaluated if "v5" in m}  # v2b has no seed 2 to try
@@ -226,7 +254,7 @@ def test_preflight_tries_every_policy_of_every_part(queue):
     go, trained, evaluated, store = queue
     whole = ["h_a2a_v5_full", "h_a2a_v5_scene", "h_a2a_v5_path", "h_a2a_v5_flow", "h_a2a_v5_flow_th", "h_a2a_v5_flow_motion"]
     go("--plan", "bowl", "--seeds", "0", "--preflight")
-    assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in whole * 2)
+    assert sorted(n for _, n, _ in evaluated) == sorted(f"eval_{x}" for x in [*whole * 2, *(f"h_a2a_v5_commands_{x}" for x in ("full", "scene", "path", "flow"))])
     evaluated.clear()
     go("--plan", "stack_cube_wide", "--seeds", "0", "--preflight", "--alone", "hand", "arm")
     hands = [x + "_hand" for x in whole if x not in ("h_a2a_v5_scene", "h_a2a_v5_path")]

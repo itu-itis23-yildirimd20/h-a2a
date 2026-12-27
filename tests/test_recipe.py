@@ -50,12 +50,13 @@ def positions():
 
 def command(data, method="h_a2a_v5", seed=0, *extra):
     args = type("Args", (), {"train_config": "default_train", "device": "cuda:0", "override": []})
-    return run_task.train_command("stove_pan_firm", data, seed, 30, pathlib.Path("out"), args, extra)
+    return run_task.train_command("stove_pan_firm", method, data, seed, 30, pathlib.Path("out"), args, extra)
 
 
 def finished(path, data, cmd, method="h_a2a_v5", change=()):
-    """A checkpoint as the training leaves it: its configuration, and the statistics of its data."""
+    """A checkpoint as the training leaves it: its configuration, and the statistics of the targets and joints that it learned from."""
     from hydra import compose, initialize_config_dir
+    from roboverse_learn.il.policies.h_a2a.gripper_commands import with_commands
 
     recipe.planned(cmd, method)  # registers the resolver
     with pytest.MonkeyPatch.context() as m, initialize_config_dir(str(recipe.ROOT / "roboverse_learn/il/configs"), version_base="1.3"):
@@ -63,10 +64,13 @@ def finished(path, data, cmd, method="h_a2a_v5", change=()):
         cfg = compose("default_runner", overrides=[x for x in map(str, cmd) if "=" in x and not x.startswith(("--", "hydra."))])
         OmegaConf.resolve(cfg)
     OmegaConf.set_struct(cfg, False)
-    for k, v in change:
-        cfg.policy_config.pop(k) if v is None else OmegaConf.update(cfg, k, v)
     root, normalizer = zarr.open(str(data), "r"), LinearNormalizer()
-    normalizer.fit({"action": root["data/action"][:], "agent_pos": root["data/state"][:]})
+    action = root["data/action"][:]
+    if cfg.dataset_config.finger_targets == "commands":
+        action = with_commands(action, root["meta/episode_ends"][:])
+    for part, k in change:
+        cfg[part].pop(k)
+    normalizer.fit({"action": action, "agent_pos": root["data/state"][:]})
     weights = {f"normalizer.{k}": v for k, v in normalizer.state_dict().items()}
     torch.save({"cfg": cfg, "state_dicts": {"ema_model": weights}}, open(path, "wb"), pickle_module=dill)
     return path
@@ -102,11 +106,32 @@ def test_other_data_are_found(tmp_path):
     assert "trained on other data: the mean of the targets differs" in " ".join(recipe.differences(ckpt, now, make_data(tmp_path / "b.zarr", shifted)))
 
 
+def test_the_version_that_learns_commands_is_another_training(tmp_path):
+    """On finger positions A2A's finger targets differ, so neither training may stand in for the other."""
+    data = make_data(tmp_path / "lost.zarr", positions())
+    as_is, new = command(data), command(data, run_task.COMMANDS)
+    plan = {name: recipe.planned(cmd, run_task.config_of(name)) for name, cmd in (("h_a2a_v5", as_is), (run_task.COMMANDS, new))}
+    assert run_task.config_of(run_task.COMMANDS) == "h_a2a_v5" and plan[run_task.COMMANDS]["dataset_config.finger_targets"] == "commands"
+    a, b = finished(tmp_path / "a.ckpt", data, as_is), finished(tmp_path / "b.ckpt", data, new)
+    assert recipe.differences(a, plan["h_a2a_v5"], data) == [] == recipe.differences(b, plan[run_task.COMMANDS], data)
+    for ckpt, other, text in ((a, run_task.COMMANDS, "was recorded, now commands"), (b, "h_a2a_v5", "was commands, now recorded")):
+        found = " ".join(recipe.differences(ckpt, plan[other], data))
+        assert f"dataset_config.finger_targets {text}" in found and "the mean of the targets differs" in found
+
+
+def test_trainings_from_before_the_finger_target_setting(tmp_path):
+    """The main training started with code that did not know the setting. Its trainings learned the targets of the file."""
+    for name, fingers in (("right", commands()), ("lost", positions())):
+        data = make_data(tmp_path / f"{name}.zarr", fingers)
+        ckpt = finished(tmp_path / f"{name}.ckpt", data, command(data), change=[("dataset_config", "finger_targets")])
+        assert recipe.differences(ckpt, recipe.planned(command(data), "h_a2a_v5"), data) == []
+
+
 def test_trainings_from_before_the_label_setting(tmp_path):
     """They used the 0.02 m rule: the same labels on commands, others on finger positions."""
     for name, fingers, same in (("right", commands(), True), ("lost", positions(), False)):
         data = make_data(tmp_path / f"{name}.zarr", fingers)
-        ckpt = finished(tmp_path / f"{name}.ckpt", data, command(data), change=[("gripper_labels", None)])
+        ckpt = finished(tmp_path / f"{name}.ckpt", data, command(data), change=[("policy_config", "gripper_labels")])
         found = recipe.differences(ckpt, recipe.planned(command(data), "h_a2a_v5"), data)
         assert found == [] if same else len(found) == 1 and 'learned with the rule "threshold", now "motion"' in found[0], found
 
@@ -114,7 +139,7 @@ def test_trainings_from_before_the_label_setting(tmp_path):
 def test_the_check_runs_as_in_the_notebook(tmp_path):
     """Without PYTHONPATH and from another folder. The comparison of the labels needs the package of the repository."""
     data = make_data(tmp_path / "lost.zarr", positions())
-    ckpt = finished(tmp_path / "lost.ckpt", data, command(data), change=[("gripper_labels", None)])
+    ckpt = finished(tmp_path / "lost.ckpt", data, command(data), change=[("policy_config", "gripper_labels")])
     (tmp_path / "plan.json").write_text(json.dumps(recipe.planned(command(data), "h_a2a_v5")))
     code = "import json, sys; sys.path.insert(0, sys.argv[1]); import recipe; print(recipe.differences(sys.argv[2], json.load(open(sys.argv[3])), sys.argv[4]))"
     call = [sys.executable, "-c", code, str(recipe.ROOT / "scripts/h_a2a"), str(ckpt), str(tmp_path / "plan.json"), str(data)]

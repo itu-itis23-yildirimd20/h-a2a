@@ -4,7 +4,7 @@ from typing import Dict
 import numba
 import numpy as np
 import torch
-from roboverse_learn.il.policies.h_a2a.gripper_commands import episode_commands
+from roboverse_learn.il.policies.h_a2a.gripper_commands import episode_commands, with_commands
 from roboverse_learn.il.utils.normalize_util import get_image_range_normalizer
 from roboverse_learn.il.utils.pytorch_util import dict_apply
 from roboverse_learn.il.utils.replay_buffer import ReplayBuffer
@@ -28,15 +28,19 @@ class RobotImageDataset(BaseImageDataset):
         val_ratio=0.0,
         batch_size=64,
         max_train_episodes=None,
+        finger_targets="recorded",
     ):
 
         super().__init__()
+        assert finger_targets in ("recorded", "commands"), finger_targets
 
         self.replay_buffer = ReplayBuffer.copy_from_path(
             zarr_path,
             # keys=['head_camera', 'front_camera', 'left_camera', 'right_camera', 'state', 'action'],
             keys=["head_camera", "state", "action"],
         )
+        if finger_targets == "commands":  # A2A learns the commands too, not the finger positions that some files hold in their place
+            self.replay_buffer.data["action"] = with_commands(self.replay_buffer["action"], self.replay_buffer.episode_ends)
         # open / closed at every step, the labels of H-A2A v5. Needs whole episodes, so it cannot be computed from a window.
         closed = episode_commands(self.replay_buffer["action"][:, :2], self.replay_buffer.episode_ends)
         self.replay_buffer.data["gripper_closed"] = closed[:, None]

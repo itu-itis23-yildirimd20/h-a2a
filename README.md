@@ -1,8 +1,8 @@
 # H-A2A: Event-Timed Gripper Prediction for Action-to-Action Flow Matching
 
-> **Branch of the main training (2026-12-27), not merged.** New against `berker/gripper-commands-and-new-tasks`: H-A2A v5 learns
-> open / closed from the finger motion instead of the 0.02 m rule, every task also runs without gripper commands (`--lost`), and Stack Cube
-> has a smaller start area (`stack_cube_near`).
+> **Branch of the main training (2026-12-27), not merged.** New against `berker/gripper-commands-and-new-tasks`: where a file has no gripper
+> commands, H-A2A reads them from the finger motion and teaches them to the whole policy (`h_a2a_v5_commands`), every task also runs without
+> gripper commands (`--lost`), and Stack Cube has a smaller start area (`stack_cube_near`).
 
 YZV406E Robotics (ITU, fall 2026) group project. Proposal: [`docs/h_a2a/proposal.pdf`](docs/h_a2a/proposal.pdf)
 ("When to Switch? Event-Timed Gripper Prediction for Action-to-Action Flow Matching Policies").
@@ -51,6 +51,21 @@ fingers hold it at 17.5 to 22.5 mm each), so the 0.02 rule fails. The motion rul
 demonstrations (those of the first 800 that reach the goal). Two limits: these demonstrations close once and never release, and the rule needs `settle=6` here, because the fingers
 run 5 mm into the soft contact and spring back, which it otherwise reads as a release. The LIBERO data are built with `settle=0`; with
 6, the replays reach 50/50 on Bowl and 34/50 on Stove + Pan.
+
+**A finger that is pushed is no command (2026-12-27).** Where the hand comes down close to an object, the object can push one finger aside. The
+opening shrinks as in a grasp, and the rule reads a close that nobody commanded, often followed by a release while the object is held. A
+command moves both fingers, so the commands that H-A2A learns now also need 2 mm of movement from each of them (`BOTH`). Where the object
+blocks one finger, as the handle of the pan does, that finger moves up to ten steps after the command, so the close is then dated back to where
+the movement began. Counted against the true commands, on finger positions one step later as RoboVerse stores them:
+
+| demonstrations with the right switches (steps with a wrong command) | mean of both fingers | and both of them move |
+| --- | --- | --- |
+| `stack_cube_near`, commands removed, 92 demonstrations | 82 (3.4%) | 92 (0.0%) |
+| Stack Cube in RoboVerse's area, commands removed, 788 | 788 (0.0%) | 788 (0.0%) |
+| LIBERO originals: Bowl, Stove + Pan, butter, ketchup, pudding, 250 | 237 (3.8%) | 244 (3.5%) |
+
+The setting was chosen on these demonstrations, not on the success of a policy. The replayed data sets were built before, with the first form
+of the rule (`--gripper motion`), and stay as they are: there the robot executed those commands, so they are the right ones.
 
 Training on the same data shows what the loss alone does to a policy (object poses instead of images, 300 demonstrations, 22,500 steps,
 100 dev starts, two trainings). The motion rule returns the stored commands exactly, so it also restores the first row. The cube is as
@@ -108,9 +123,13 @@ python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>/main_training
 python scripts/h_a2a/run_task.py --plan stove_pan --store <folder>/main_training --reuse <folder>               # also: bowl, stack_cube
 ```
 
-The plans (`PLANS` in `run_task.py`) train only H-A2A v5 (below), five times on each version of the data. A2A, A2A-Th and A2A-M are evaluated
+The plans (`PLANS` in `run_task.py`) train H-A2A v5 (below) five times on each version of the data. A2A, A2A-Th and A2A-M are evaluated
 from its checkpoints, which contain them: the same arm, with A2A's finger targets as they are, closed iff < 0.02 m, or read by the motion
-rule. The first H-A2A (v2b) needs trainings of its own. It takes part with the ones it has from earlier runs (Bowl, Stove + Pan).
+rule. Where the commands are lost there are five more trainings, `h_a2a_v5_commands`: the commands read from the finger motion take the place
+of the finger positions, for the arm network and for the gripper network. **They are H-A2A on data without commands.** `h_a2a_v5` on the same
+file learns it as it is; its `_full` is the version of 2026-12-26, in which only the gripper network learned the commands. On data with
+commands both are the same training, so it exists once, as `h_a2a_v5`. `analyze_tasks.py` puts the right one into the tables. The first
+H-A2A (v2b) needs trainings of its own. It takes part with the ones it has from earlier runs (Bowl, Stove + Pan).
 
 | plan | results folder | gripper commands | demonstrations |
 | --- | --- | --- | --- |
@@ -183,7 +202,7 @@ the measured fingers, and decides open or closed at every step. No gradient flow
 (`tests/test_h_a2a_v5.py` checks that loss and gradients are identical). One checkpoint holds H-A2A (`_full`), two ablations
 (`_scene`: without A2A's fingers, `_path`: arm path only), A2A (`_flow`), A2A-Th (`_flow_th`) and A2A-M (`_flow_motion`), all with the
 same arm. The network learns the command that the finger motion of the demonstration shows (`gripper_labels: motion`); stored commands are
-used as they are. Until the evening of 2026-12-26 it learned "finger target < 0.02 m" instead, which gives the same labels wherever the
+used as they are. Where a file has no commands, the arm network learns them too (`h_a2a_v5_commands`, next section). Until the evening of 2026-12-26 it learned "finger target < 0.02 m" instead, which gives the same labels wherever the
 commands are right and late ones where they are lost: with the 0.02 rule a grasp comes 4 steps late on Bowl and 10 on Stove + Pan.
 
 Checks behind it, with object poses instead of images (`state_study.py`, the last two rows `gripper_study.py`; 100 dev starts per run,
@@ -235,6 +254,42 @@ Tried and dropped, all with object poses: executing fewer than 8 steps before th
 against 0.83 with 8); noise on the history as in A2A-Noise (no clear gain); an arm trained without the fingers in the flow (Stove + Pan
 0.79, against 0.86 for A2A of the same seed); drawing windows with a gripper switch four times as often (A2A 0.88 against 0.86);
 an arm that also predicts the joints of the next grasp or release (0.88 against 0.86, Stove + Pan, one seed).
+
+### Without the commands the arm suffers too (2026-12-27)
+
+Plan `lost_commands`: the first trainings with camera images on data without commands on Stack Cube and Stove + Pan. One training per task, 100
+dev starts, all four from the same checkpoint. In this H-A2A only the gripper network learns the commands:
+
+| commands removed, camera images | A2A | A2A-Th | H-A2A | motion rule, no network |
+| --- | --- | --- | --- | --- |
+| Stack Cube, `stack_cube_near`, 92 demonstrations | 0.00 | 0.00 | 0.91 | 0.89 |
+| Stove + Pan, `stove_pan_firm`, 42 demonstrations | 0.00 | 0.79 | 0.63 | 0.72 |
+
+On Stove + Pan 35 of the 37 failures begin with a grasp that does not lift the pan, with the hand about 1 cm off along the handle. The gripper
+network is not the reason. With object poses in the place of images the parts can be exchanged between a training with the right commands and
+one without (100 dev starts each):
+
+| | gripper network from the right commands | from the finger motion |
+| --- | --- | --- |
+| arm network trained with the right commands | 0.89 | 0.89 |
+| arm network trained on finger positions | 0.76 | 0.75 |
+
+A2A learns joints and fingers in one flow, so finger targets that are measured positions also change where the arm goes. The remedy is to
+teach the commands to the whole policy: `h_a2a_v5_commands`. Stove + Pan, commands removed, object poses (`state_study.py run --lost --commands`),
+100 dev starts, one number per training:
+
+| | success |
+| --- | --- |
+| as the file is: A2A-Th | 0.78, 0.75 |
+| only the gripper network learns the commands (`h_a2a_v5_full`) | 0.75, 0.70 |
+| **arm and gripper network learn them (`h_a2a_v5_commands_full`)** | 0.91, 0.78, 0.92 |
+| the same without the gripper network (`h_a2a_v5_commands_flow`) | 0.86, 0.79, 0.93 |
+| for comparison, trained with the right commands (`h_a2a_v5_full`) | 0.89, 0.88, 0.93 |
+
+Bowl and `stack_cube_near` lose nothing by it: 0.99 and 0.96 with one training each (without the gripper network 0.98 and 0.98), against 0.98
+and 0.98 when only the gripper network learns the commands.
+
+So the gain comes from the commands in the data and not from the gripper network: an A2A that is given the recovered commands does as well.
 
 ### What limits the success (2026-12-26)
 
@@ -398,7 +453,7 @@ uv pip install -e ".[mujoco]"
 uv pip install -r roboverse_learn/il/policies/a2a/requirements.txt
 uv pip install -r requirements-h_a2a.txt        # pins that matter, see the file
 uv pip install --upgrade hydra-core
-python -m pytest tests -q                         # 167 passed
+python -m pytest tests -q                         # 212 passed
 ```
 
 Pitfalls we hit (all fixed in code or pinned):
@@ -503,7 +558,6 @@ mkdir -p logs && JOBS=3 bash scripts/h_a2a/eval_tier1_bowl.sh 2>&1 | tee logs/ev
 
 ## Remaining work (in order)
 
-1. One training per task without gripper commands on Stack Cube and Stove + Pan with camera images (plan `lost_commands`): running.
-2. The main training (`PLANS`, notebook), one task per person, test states, results in `main_training`.
-3. Analysis: `analyze_tasks.py` (success per seed with intervals, exact tests, hand and arm by themselves), `failure_modes.py`, latency alone.
-4. Report (IEEE, English), slides, video.
+1. The main training (`PLANS`, notebook), one task per person, test states, results in `main_training`: running.
+2. Analysis: `analyze_tasks.py` (success per seed with intervals, exact tests, hand and arm by themselves), `failure_modes.py`, latency alone.
+3. Report (IEEE, English), slides, video.
